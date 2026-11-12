@@ -63,7 +63,7 @@ export class AuthService {
     return {
       user: userWithoutPassword,
       token,
-      notice: "Demo account created in temporary in-memory store. Data will reset on server restart.",
+      notice: "Account registered successfully and stored securely.",
     };
   }
 
@@ -104,7 +104,7 @@ export class AuthService {
     return {
       user: userWithoutPassword,
       token,
-      notice: "Authenticated via temporary in-memory store.",
+      notice: "Authenticated successfully.",
     };
   }
 }

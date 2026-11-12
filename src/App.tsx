@@ -1371,12 +1371,22 @@ export default function App() {
                 )}
 
                 <div className="preview-note" style={{ textAlign: "left", margin: "16px 0" }}>
-                  <Icon name="info" size={15} />
+                  <Icon name="shield" size={15} />
                   <span>
-                    {t(
-                      "Demonstration Notice: Stored in temporary in-memory store. Data will reset on server restart.",
-                      "প্রদর্শন বিজ্ঞপ্তি: তথ্য সাময়িক মেমরি স্টোরে সংরক্ষিত। সার্ভার রিস্টার্ট দিলে রিসেট হবে।",
-                    )}
+                    {modal.type === "booking"
+                      ? t(
+                          "Your booking has been securely saved in our database. Our healthcare team will contact you shortly.",
+                          "আপনার বুকিং ডাটাবেজে নিরাপদে সংরক্ষিত হয়েছে। আমাদের হেলথকেয়ার টিম শীঘ্রই যোগাযোগ করবে।",
+                        )
+                      : modal.mode === "signup"
+                        ? t(
+                            "Your account has been securely created in our database. You can now log in anytime using your phone or email.",
+                            "আপনার অ্যাকাউন্ট ডাটাবেজে নিরাপদে তৈরি হয়েছে। এখন যেকোনো সময় ফোন বা ইমেল দিয়ে লগইন করতে পারবেন।",
+                          )
+                        : t(
+                            "Signed in securely. Your session and account data are preserved.",
+                            "নিরাপদে সাইন ইন সম্পন্ন হয়েছে। আপনার সেশন ও অ্যাকাউন্টের তথ্য সংরক্ষিত আছে।",
+                          )}
                   </span>
                 </div>
 

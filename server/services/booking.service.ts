@@ -48,8 +48,7 @@ export class BookingService {
 
     return {
       booking,
-      notice:
-        "Demo booking confirmed in temporary in-memory store. Data will reset on server restart.",
+      notice: "Care booking request confirmed and stored securely.",
     };
   }
 

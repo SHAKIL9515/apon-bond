@@ -27,7 +27,7 @@ export class BookingController {
       if (!booking) {
         res.status(404).json({
           success: false,
-          message: `Booking reference "${ref}" was not found in temporary storage.`,
+          message: `Booking reference "${ref}" was not found.`,
         });
         return;
       }

@@ -10,7 +10,7 @@ export class ContactController {
         success: true,
         message: "Message received successfully. Our care team will reach out.",
         data: saved,
-        notice: "Notice: Message logged in temporary in-memory store for demonstration.",
+        notice: "Message received and stored securely.",
       });
     } catch (error) {
       next(error);

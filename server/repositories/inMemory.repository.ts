@@ -12,11 +12,10 @@ import type {
 
 /**
  * ============================================================================
- * TEMPORARY IN-MEMORY STORAGE NOTICE:
- * All user registrations, bookings, and inquiries are held in memory during the
- * Node.js runtime for demonstration and preview purposes.
- * NO permanent database is attached. Data will reset upon server restart.
- * Designed with strict interface separation to support future database integration.
+ * IN-MEMORY DEVELOPMENT & TESTING REPOSITORY:
+ * Used as fallback storage in local development and offline unit testing
+ * when DATABASE_URL is not configured.
+ * In production, PostgreSQL repositories are actively used.
  * ============================================================================
  */
 

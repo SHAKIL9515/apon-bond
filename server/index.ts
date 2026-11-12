@@ -50,7 +50,7 @@ app.get("/api/health", (_req, res) => {
       : "not_configured",
     notice: dbActive
       ? "Persistent storage enabled via PostgreSQL."
-      : "All bookings, registrations, and inquiries are stored in temporary in-memory store. Data will reset on server restart.",
+      : "Development mode: in-memory fallback storage active (DATABASE_URL not configured).",
     timestamp: new Date().toISOString(),
   });
 });
