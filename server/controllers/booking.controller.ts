@@ -40,6 +40,26 @@ export class BookingController {
     }
   }
 
+  async getMyBookings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user || !req.user.id) {
+        res.status(401).json({
+          success: false,
+          message: "Authentication required to view your bookings.",
+        });
+        return;
+      }
+
+      const bookings = await bookingService.getBookingsByUserId(req.user.id);
+      res.status(200).json({
+        success: true,
+        data: bookings,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const bookings = await bookingService.getAllBookings();

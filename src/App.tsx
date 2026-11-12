@@ -5,8 +5,9 @@ import patientPhoto from "./assets/images/patient-care.jpg";
 import elderlyPhoto from "./assets/images/elderly-care.jpg";
 import babyPhoto from "./assets/images/mother-baby.jpg";
 import { fetchCategories, fetchServices, type Category, type Service } from "./services/serviceApi";
-import { submitBooking, type Booking } from "./services/bookingApi";
-import { loginUser, registerUser, type AuthUser } from "./services/authApi";
+import { getMyBookings, submitBooking, type Booking } from "./services/bookingApi";
+import { getMe, loginUser, logoutUser, registerUser, type AuthUser } from "./services/authApi";
+import { AdminPortal } from "./components/admin/AdminPortal";
 
 type IconName =
   | "heart"
@@ -274,7 +275,8 @@ type ModalState =
   | { type: "booking"; service?: Service }
   | { type: "details"; service: Service }
   | { type: "account"; mode: "signin" | "signup"; nurse?: boolean }
-  | { type: "info"; title: string; content: string };
+  | { type: "info"; title: string; content: string }
+  | { type: "dashboard" };
 
 function Modal({
   title,
@@ -344,6 +346,32 @@ export default function App() {
     }
   });
 
+  const [myBookings, setMyBookings] = useState<Booking[]>([]);
+  const [myBookingsLoading, setMyBookingsLoading] = useState(false);
+  const [myBookingsError, setMyBookingsError] = useState<string | null>(null);
+  const [copiedRef, setCopiedRef] = useState<string | null>(null);
+  const [showAdminPortal, setShowAdminPortal] = useState(false);
+
+  function loadMyBookings() {
+    setMyBookingsLoading(true);
+    setMyBookingsError(null);
+    getMyBookings()
+      .then((data) => {
+        setMyBookings(data);
+      })
+      .catch((err: any) => {
+        setMyBookingsError(
+          err.message ||
+            (lang === "bn"
+              ? "আপনার বুকিং ইতিহাস লোড করা যায়নি। পুনরায় চেষ্টা করুন।"
+              : "Unable to load your booking history. Please try again."),
+        );
+      })
+      .finally(() => {
+        setMyBookingsLoading(false);
+      });
+  }
+
   const carousel = useRef<HTMLDivElement>(null);
   const paused = useRef(false);
   const bn = lang === "bn";
@@ -362,6 +390,40 @@ export default function App() {
         if (mounted && srvs.length > 0) setServices(srvs);
       })
       .catch(() => {});
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Validate existing session on application reload through /api/auth/me instead of blindly trusting localStorage
+  useEffect(() => {
+    let mounted = true;
+    const token = typeof localStorage !== "undefined" ? localStorage.getItem("apon-bond-token") : null;
+    if (!token) {
+      if (currentUser) {
+        setCurrentUser(null);
+        logoutUser();
+      }
+      return;
+    }
+
+    getMe()
+      .then((user) => {
+        if (mounted) {
+          setCurrentUser(user);
+          try {
+            localStorage.setItem("apon-bond-user", JSON.stringify(user));
+          } catch {}
+        }
+      })
+      .catch(() => {
+        // If token expired, invalid, or user was deleted, clear session gracefully
+        if (mounted) {
+          setCurrentUser(null);
+          logoutUser();
+        }
+      });
 
     return () => {
       mounted = false;
@@ -403,6 +465,9 @@ export default function App() {
     setConfirmedBooking(null);
     setModal(value);
     setMenu(false);
+    if (value.type === "dashboard") {
+      loadMyBookings();
+    }
   }
 
   async function handleBookingSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -428,6 +493,9 @@ export default function App() {
         area,
       });
       setConfirmedBooking(response.booking);
+      if (currentUser) {
+        setMyBookings((prev) => [response.booking, ...prev]);
+      }
       setSubmitted(true);
     } catch (err: any) {
       setBookingError(
@@ -579,6 +647,12 @@ export default function App() {
   const nav = [
     { label: t("Home", "হোম"), href: "#home" },
     { label: t("About", "আমাদের সম্পর্কে"), href: "#about" },
+    ...(currentUser
+      ? [{ label: t("My Care Requests", "আমার সেবা"), action: () => open({ type: "dashboard" }) }]
+      : []),
+    ...(currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE")
+      ? [{ label: t("Admin Portal", "অ্যাডমিন পোর্টাল"), action: () => setShowAdminPortal(true) }]
+      : []),
     {
       label: t("Offers", "অফার"),
       action: () =>
@@ -644,41 +718,89 @@ export default function App() {
                 </button>
               </div>
               <span className="utility-divider" />
-              <button
-                className="login-link"
-                onClick={() => {
-                  if (currentUser) {
-                    if (
-                      confirm(
-                        t(
-                          `Signed in as ${currentUser.fullName} (${currentUser.role}). Sign out?`,
-                          `${currentUser.fullName} (${currentUser.role}) হিসেবে লগইন আছেন। লগআউট করতে চান?`,
-                        ),
-                      )
-                    ) {
-                      setCurrentUser(null);
-                      try {
-                        localStorage.removeItem("apon-bond-user");
-                        localStorage.removeItem("apon-bond-token");
-                      } catch {}
-                    }
-                  } else {
-                    open({ type: "account", mode: "signin" });
-                  }
-                }}
-                title={
-                  currentUser
-                    ? t("Signed in. Click to log out", "লগইন আছেন। লগআউট করতে ক্লিক করুন")
-                    : t("Login / Register", "লগইন / রেজিস্টার")
-                }
-              >
-                <Icon name="user" size={14} />
-                <span>
-                  {currentUser
-                    ? currentUser.fullName.split(" ")[0]
-                    : t("Login / Register", "লগইন / রেজিস্টার")}
-                </span>
-              </button>
+              {currentUser ? (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  {(currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
+                    <button
+                      onClick={() => setShowAdminPortal(true)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        padding: "4px 10px",
+                        borderRadius: "6px",
+                        background: "#0D9488",
+                        color: "#ffffff",
+                        fontSize: "11.5px",
+                        fontWeight: 700,
+                        border: "none",
+                        cursor: "pointer",
+                      }}
+                      title={t("Open Admin Management Portal", "অ্যাডমিন পোর্টাল খুলুন")}
+                    >
+                      <span>🛡️</span>
+                      <span>{t("Admin Portal", "অ্যাডমিন")}</span>
+                    </button>
+                  )}
+                  <button
+                    className="login-link"
+                    onClick={() => open({ type: "dashboard" })}
+                    title={t("View Patient Dashboard", "পেশেন্ট ড্যাশবোর্ড দেখুন")}
+                  >
+                    <Icon name="user" size={14} />
+                    <span>{currentUser.fullName.split(" ")[0]}</span>
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        padding: "1px 6px",
+                        borderRadius: "8px",
+                        background: "var(--tint-strong)",
+                        color: "var(--accent)",
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      {currentUser.role}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (
+                        confirm(
+                          t(
+                            `Signed in as ${currentUser.fullName} (${currentUser.role}). Sign out?`,
+                            `${currentUser.fullName} (${currentUser.role}) হিসেবে লগইন আছেন। লগআউট করতে চান?`,
+                          ),
+                        )
+                      ) {
+                        setCurrentUser(null);
+                        logoutUser();
+                        setModal(null);
+                      }
+                    }}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--muted)",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                      padding: "2px 4px",
+                    }}
+                    title={t("Sign out", "লগআউট")}
+                  >
+                    {t("Sign out", "লগআউট")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="login-link"
+                  onClick={() => open({ type: "account", mode: "signin" })}
+                  title={t("Login / Register", "লগইন / রেজিস্টার")}
+                >
+                  <Icon name="user" size={14} />
+                  <span>{t("Login / Register", "লগইন / রেজিস্টার")}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1225,22 +1347,390 @@ export default function App() {
       {modal && (
         <Modal
           title={
-            modal.type === "booking"
-              ? t("Let’s find your care.", "আপনার সঠিক সেবা খুঁজে নিই।")
-              : modal.type === "details"
-                ? bn
-                  ? modal.service.bn
-                  : modal.service.title
-                : modal.type === "account"
-                  ? modal.mode === "signin"
-                    ? t("Welcome back.", "আবার স্বাগতম।")
-                    : modal.nurse
-                      ? t("Become a Nurse", "নার্স হিসেবে যোগ দিন")
-                      : t("Join the Apon Bond family.", "আপন বন্ড পরিবারে যোগ দিন।")
-                  : modal.title
+            modal.type === "dashboard"
+              ? t("Patient Care Dashboard", "পেশেন্ট কেয়ার ড্যাশবোর্ড")
+              : modal.type === "booking"
+                ? t("Let’s find your care.", "আপনার সঠিক সেবা খুঁজে নিই।")
+                : modal.type === "details"
+                  ? bn
+                    ? modal.service.bn
+                    : modal.service.title
+                  : modal.type === "account"
+                    ? modal.mode === "signin"
+                      ? t("Welcome back.", "আবার স্বাগতম।")
+                      : modal.nurse
+                        ? t("Become a Nurse", "নার্স হিসেবে যোগ দিন")
+                        : t("Join the Apon Bond family.", "আপন বন্ড পরিবারে যোগ দিন।")
+                    : modal.title
           }
           onClose={() => setModal(null)}
         >
+          {modal.type === "dashboard" && currentUser && (
+            <div className="patient-dashboard" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+              {/* Profile Card */}
+              <div
+                style={{
+                  background: "var(--tint)",
+                  border: "1px solid var(--border)",
+                  borderRadius: "12px",
+                  padding: "16px 20px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "12px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+                  <div
+                    style={{
+                      width: "48px",
+                      height: "48px",
+                      borderRadius: "50%",
+                      background: "var(--accent)",
+                      color: "#fff",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "20px",
+                      fontWeight: 700,
+                      boxShadow: "0 4px 12px rgba(2, 132, 199, 0.25)",
+                    }}
+                  >
+                    {currentUser.fullName ? currentUser.fullName.charAt(0).toUpperCase() : "U"}
+                  </div>
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <h3 style={{ margin: 0, fontSize: "17px", color: "var(--text)" }}>
+                        {currentUser.fullName}
+                      </h3>
+                      <span
+                        style={{
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          padding: "2px 8px",
+                          borderRadius: "10px",
+                          background: currentUser.role === "NURSE" ? "#ccfbf1" : "var(--tint-strong)",
+                          color: currentUser.role === "NURSE" ? "#0f766e" : "var(--accent)",
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        {currentUser.role === "NURSE"
+                          ? t("Nurse", "নার্স")
+                          : currentUser.role === "ADMIN"
+                            ? t("Admin", "অ্যাডমিন")
+                            : t("Patient", "রোগী")}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "12px", color: "var(--muted)", marginTop: "2px" }}>
+                      <span>📱 {currentUser.phone}</span>
+                      {currentUser.email && <span style={{ marginLeft: "10px" }}>✉️ {currentUser.email}</span>}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ fontSize: "11px", color: "var(--muted)", textAlign: "right" }}>
+                  <span>{t("Member since", "নিবন্ধন")}: </span>
+                  <strong>
+                    {currentUser.createdAt ? new Date(currentUser.createdAt).toLocaleDateString() : t("Active", "সক্রিয়")}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Bookings Section Header */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <h4 style={{ margin: 0, fontSize: "16px", color: "var(--text)" }}>
+                    {t("My Care Requests", "আমার সেবার অনুরোধসমূহ")}
+                  </h4>
+                  <span
+                    style={{
+                      background: "var(--tint-strong)",
+                      color: "var(--accent)",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      padding: "2px 8px",
+                      borderRadius: "12px",
+                    }}
+                  >
+                    {myBookings.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadMyBookings()}
+                  disabled={myBookingsLoading}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    background: "transparent",
+                    border: "1px solid var(--border)",
+                    borderRadius: "6px",
+                    padding: "4px 10px",
+                    fontSize: "12px",
+                    color: "var(--muted)",
+                    cursor: myBookingsLoading ? "not-allowed" : "pointer",
+                  }}
+                  title={t("Refresh list", "তালিকা রিফ্রেশ করুন")}
+                >
+                  <Icon name="clock" size={13} />
+                  <span>{myBookingsLoading ? t("Refreshing...", "রিফ্রেশ...") : t("Refresh", "রিফ্রেশ")}</span>
+                </button>
+              </div>
+
+              {/* Loading State */}
+              {myBookingsLoading && (
+                <div style={{ textAlign: "center", padding: "36px 16px", color: "var(--muted)" }}>
+                  <div
+                    style={{
+                      width: "28px",
+                      height: "28px",
+                      border: "3px solid var(--border)",
+                      borderTopColor: "var(--accent)",
+                      borderRadius: "50%",
+                      animation: "spin 0.8s linear infinite",
+                      margin: "0 auto 12px",
+                    }}
+                  />
+                  <p style={{ margin: 0, fontSize: "13px" }}>
+                    {t("Loading your care requests...", "আপনার সেবার অনুরোধ লোড হচ্ছে...")}
+                  </p>
+                </div>
+              )}
+
+              {/* Error State */}
+              {!myBookingsLoading && myBookingsError && (
+                <div
+                  style={{
+                    padding: "16px",
+                    borderRadius: "10px",
+                    background: "#fef2f2",
+                    border: "1px solid #fecaca",
+                    color: "#991b1b",
+                    textAlign: "center",
+                  }}
+                >
+                  <p style={{ margin: "0 0 10px", fontSize: "13px" }}>{myBookingsError}</p>
+                  <button
+                    className="button button-outline"
+                    type="button"
+                    onClick={() => loadMyBookings()}
+                    style={{ fontSize: "12px", padding: "6px 14px", margin: "0 auto" }}
+                  >
+                    {t("Try Again", "পুনরায় চেষ্টা করুন")}
+                  </button>
+                </div>
+              )}
+
+              {/* Empty State */}
+              {!myBookingsLoading && !myBookingsError && myBookings.length === 0 && (
+                <div
+                  style={{
+                    textAlign: "center",
+                    padding: "32px 16px",
+                    background: "var(--tint)",
+                    borderRadius: "12px",
+                    border: "1px dashed var(--border)",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: "44px",
+                      height: "44px",
+                      borderRadius: "50%",
+                      background: "var(--tint-strong)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      margin: "0 auto 10px",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    <Icon name="heart" size={22} />
+                  </div>
+                  <h4 style={{ margin: "0 0 6px", fontSize: "15px", color: "var(--text)" }}>
+                    {t("No care requests yet", "এখনো কোনো সেবার অনুরোধ নেই")}
+                  </h4>
+                  <p style={{ margin: "0 auto 16px", fontSize: "13px", color: "var(--muted)", maxWidth: "360px" }}>
+                    {t(
+                      "When you book home nursing, elderly care, or medical care, your request status and appointment details will appear here.",
+                      "হোম নার্সিং, প্রবীণ সেবা বা স্বাস্থ্যসেবা বুক করলে আপনার অনুরোধের বর্তমান অবস্থা ও বিবরণ এখানে দেখতে পাবেন।",
+                    )}
+                  </p>
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    onClick={() => open({ type: "booking" })}
+                    style={{ padding: "8px 18px", fontSize: "13px" }}
+                  >
+                    {t("Book a Healthcare Service", "স্বাস্থ্যসেবা বুক করুন")}
+                    <Icon name="arrow" size={14} />
+                  </button>
+                </div>
+              )}
+
+              {/* Populated Bookings List */}
+              {!myBookingsLoading && !myBookingsError && myBookings.length > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                    maxHeight: "340px",
+                    overflowY: "auto",
+                    paddingRight: "4px",
+                  }}
+                >
+                  {myBookings.map((b) => (
+                    <div
+                      key={b.id}
+                      style={{
+                        border: "1px solid var(--border)",
+                        borderRadius: "10px",
+                        padding: "14px 16px",
+                        background: "var(--surface)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        boxShadow: "0 2px 6px rgba(0,0,0,0.02)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+                        <div>
+                          <strong style={{ fontSize: "15px", color: "var(--text)", display: "block" }}>
+                            {b.serviceTitle}
+                          </strong>
+                          <span style={{ fontSize: "12px", color: "var(--muted)" }}>
+                            {t("Patient", "রোগী")}: {b.patientName} · {b.patientPhone}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            padding: "3px 8px",
+                            borderRadius: "6px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            letterSpacing: "0.5px",
+                            background:
+                              b.status === "CONFIRMED"
+                                ? "#dcfce7"
+                                : b.status === "COMPLETED"
+                                  ? "#e0f2fe"
+                                  : b.status === "CANCELLED"
+                                    ? "#fee2e2"
+                                    : "#fef3c7",
+                            color:
+                              b.status === "CONFIRMED"
+                                ? "#15803d"
+                                : b.status === "COMPLETED"
+                                  ? "#0369a1"
+                                  : b.status === "CANCELLED"
+                                    ? "#b91c1c"
+                                    : "#b45309",
+                          }}
+                        >
+                          {b.status === "CONFIRMED"
+                            ? t("Confirmed", "নিশ্চিত")
+                            : b.status === "COMPLETED"
+                              ? t("Completed", "সম্পন্ন")
+                              : b.status === "CANCELLED"
+                                ? t("Cancelled", "বাতিল")
+                                : t("Pending", "অপেক্ষমান")}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          fontSize: "12px",
+                          color: "var(--muted)",
+                          paddingTop: "6px",
+                          borderTop: "1px solid var(--border)",
+                          gap: "8px",
+                        }}
+                      >
+                        <div>
+                          <span>📅 {b.preferredDate}</span>
+                          <span style={{ marginLeft: "12px" }}>📍 {b.area}</span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          <span>{t("Ref", "রেফ")}:</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                navigator.clipboard.writeText(b.referenceCode);
+                                setCopiedRef(b.referenceCode);
+                                setTimeout(() => setCopiedRef(null), 2000);
+                              } catch {}
+                            }}
+                            title={t("Click to copy reference code", "রেফারেন্স কোড কপি করতে ক্লিক করুন")}
+                            style={{
+                              background: "var(--tint-strong)",
+                              border: "1px solid var(--accent)",
+                              padding: "2px 8px",
+                              borderRadius: "6px",
+                              color: "var(--accent)",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "4px",
+                            }}
+                          >
+                            <span>{b.referenceCode}</span>
+                            <span style={{ fontSize: "10px" }}>
+                              {copiedRef === b.referenceCode ? "✓" : "📋"}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Action Buttons */}
+              <div style={{ display: "flex", gap: "10px", marginTop: "8px", paddingTop: "12px", borderTop: "1px solid var(--border)" }}>
+                <button
+                  className="button button-primary"
+                  type="button"
+                  style={{ flex: 1 }}
+                  onClick={() => open({ type: "booking" })}
+                >
+                  {t("Book New Care", "নতুন সেবা বুক করুন")}
+                  <Icon name="arrow" size={15} />
+                </button>
+                <button
+                  className="button button-outline"
+                  type="button"
+                  onClick={() => {
+                    if (
+                      confirm(
+                        t(
+                          `Signed in as ${currentUser?.fullName}. Sign out?`,
+                          `${currentUser?.fullName} হিসেবে লগইন আছেন। লগআউট করতে চান?`,
+                        ),
+                      )
+                    ) {
+                      setCurrentUser(null);
+                      logoutUser();
+                      setModal(null);
+                    }
+                  }}
+                  style={{ color: "var(--muted)", borderColor: "var(--border)" }}
+                >
+                  {t("Sign Out", "লগআউট")}
+                </button>
+              </div>
+            </div>
+          )}
           {modal.type === "info" && (
             <>
               <p className="modal-description">{modal.content}</p>
@@ -1391,10 +1881,27 @@ export default function App() {
                   </span>
                 </div>
 
-                <button className="button button-primary modal-full" onClick={() => setModal(null)}>
-                  {t("Done", "সম্পন্ন")}
-                  <Icon name="check" size={16} />
-                </button>
+                <div style={{ display: "flex", gap: "10px", width: "100%" }}>
+                  {currentUser && modal.type === "booking" && (
+                    <button
+                      className="button button-outline"
+                      type="button"
+                      style={{ flex: 1 }}
+                      onClick={() => open({ type: "dashboard" })}
+                    >
+                      {t("View in Dashboard", "ড্যাশবোর্ডে দেখুন")}
+                    </button>
+                  )}
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    style={{ flex: 1 }}
+                    onClick={() => setModal(null)}
+                  >
+                    {t("Done", "সম্পন্ন")}
+                    <Icon name="check" size={16} />
+                  </button>
+                </div>
               </div>
             ) : (
               <form
@@ -1581,6 +2088,14 @@ export default function App() {
               </form>
             ))}
         </Modal>
+      )}
+
+      {showAdminPortal && currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
+        <AdminPortal
+          currentUser={currentUser}
+          onClose={() => setShowAdminPortal(false)}
+          lang={lang}
+        />
       )}
     </>
   );

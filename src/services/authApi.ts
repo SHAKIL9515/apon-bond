@@ -19,7 +19,9 @@ export interface AuthUser {
   fullName: string;
   phone: string;
   email?: string;
-  role: "PATIENT" | "NURSE" | "ADMIN";
+  role: "PATIENT" | "NURSE" | "EMPLOYEE" | "ADMIN";
+  isActive?: boolean;
+  permissions?: string[];
   createdAt: string;
 }
 
@@ -58,4 +60,23 @@ export async function loginUser(input: LoginInput): Promise<AuthResult> {
   }
 
   return res.data;
+}
+
+export async function getMe(): Promise<AuthUser> {
+  const res = await request<{ user: AuthUser }>("/api/auth/me", {
+    method: "GET",
+  });
+
+  if (!res.data?.user) {
+    throw new Error(res.message || "Failed to fetch user session");
+  }
+
+  return res.data.user;
+}
+
+export function logoutUser(): void {
+  try {
+    localStorage.removeItem("apon-bond-token");
+    localStorage.removeItem("apon-bond-user");
+  } catch {}
 }

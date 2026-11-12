@@ -8,7 +8,7 @@ export async function initializeDatabase(): Promise<boolean> {
 
   const client = await pool.connect();
   try {
-    // 1. Users table (PATIENT, NURSE, ADMIN)
+    // 1. Users table (PATIENT, NURSE, EMPLOYEE, ADMIN)
     await client.query(`
       CREATE TABLE IF NOT EXISTS users (
         id VARCHAR(64) PRIMARY KEY,
@@ -17,6 +17,7 @@ export async function initializeDatabase(): Promise<boolean> {
         email VARCHAR(255) UNIQUE,
         password_hash VARCHAR(255) NOT NULL,
         role VARCHAR(20) NOT NULL DEFAULT 'PATIENT',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
@@ -32,6 +33,19 @@ export async function initializeDatabase(): Promise<boolean> {
           WHERE table_name = 'users' AND column_name = 'email'
         ) THEN
           ALTER TABLE users ADD COLUMN email VARCHAR(255) UNIQUE;
+        END IF;
+      END $$;
+    `);
+
+    // Safe migration: ensure is_active column exists if table was created previously
+    await client.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'users' AND column_name = 'is_active'
+        ) THEN
+          ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE;
         END IF;
       END $$;
     `);
@@ -92,6 +106,55 @@ export async function initializeDatabase(): Promise<boolean> {
         message TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `);
+
+    // 4. User Permissions table (for custom EMPLOYEE role permissions)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_permissions (
+        id VARCHAR(64) PRIMARY KEY,
+        user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        permission VARCHAR(64) NOT NULL,
+        assigned_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT uq_user_permission UNIQUE(user_id, permission)
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_permissions_user_id ON user_permissions(user_id);
+    `);
+
+    // Safe migration: ensure assigned_nurse_id and assigned_nurse_name exist in bookings
+    await client.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'assigned_nurse_id'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN assigned_nurse_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'assigned_nurse_name'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN assigned_nurse_name VARCHAR(120);
+        END IF;
+      END $$;
+    `);
+
+    // 5. Activity Logs table (tamper-evident administrative audit trail)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id VARCHAR(64) PRIMARY KEY,
+        actor_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        actor_name VARCHAR(120) NOT NULL,
+        action VARCHAR(64) NOT NULL,
+        target_type VARCHAR(64) NOT NULL,
+        target_id VARCHAR(64),
+        details JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_activity_logs_created_at ON activity_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_activity_logs_action ON activity_logs(action);
     `);
 
     console.log("PostgreSQL schema verified & initialized successfully.");

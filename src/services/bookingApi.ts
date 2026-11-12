@@ -19,6 +19,8 @@ export interface Booking {
   preferredDate: string;
   area: string;
   status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
+  assignedNurseId?: string | null;
+  assignedNurseName?: string | null;
   createdAt: string;
 }
 
@@ -44,4 +46,11 @@ export async function submitBooking(
 export async function lookupBooking(referenceCode: string): Promise<Booking | null> {
   const res = await request<Booking>(`/api/bookings/${encodeURIComponent(referenceCode)}`);
   return res.data || null;
+}
+
+export async function getMyBookings(): Promise<Booking[]> {
+  const res = await request<Booking[]>("/api/bookings/my-bookings", {
+    method: "GET",
+  });
+  return res.data || [];
 }

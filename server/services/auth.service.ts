@@ -1,8 +1,8 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
-import { userRepository } from "../repositories/index.js";
-import type { Role, User } from "../repositories/types.js";
+import { permissionRepository, userRepository } from "../repositories/index.js";
+import { ALL_PERMISSIONS, type Permission, type Role, type User } from "../repositories/types.js";
 
 export interface RegisterDTO {
   fullName: string;
@@ -44,12 +44,15 @@ export class AuthService {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(data.password, salt);
 
+    // Enforce role safety: public registration can only create PATIENT or NURSE accounts (never ADMIN)
+    const assignedRole: Role = data.role === "NURSE" ? "NURSE" : "PATIENT";
+
     const newUser = await userRepository.create({
       fullName: data.fullName,
       phone: data.phone,
       email: data.email?.trim() || undefined,
       passwordHash,
-      role: data.role || "PATIENT",
+      role: assignedRole,
     });
 
     const token = jwt.sign(
@@ -93,6 +96,12 @@ export class AuthService {
       throw error;
     }
 
+    if (user.isActive === false) {
+      const error: any = new Error("Account is deactivated. Please contact an administrator.");
+      error.status = 403;
+      throw error;
+    }
+
     const token = jwt.sign(
       { sub: user.id, role: user.role, phone: user.phone, email: user.email },
       env.JWT_SECRET,
@@ -101,8 +110,18 @@ export class AuthService {
 
     const { passwordHash: _, ...userWithoutPassword } = user;
 
+    let permissions: Permission[] | undefined;
+    if (user.role === "EMPLOYEE") {
+      permissions = await permissionRepository.getUserPermissions(user.id);
+    } else if (user.role === "ADMIN") {
+      permissions = [...ALL_PERMISSIONS];
+    }
+
     return {
-      user: userWithoutPassword,
+      user: {
+        ...userWithoutPassword,
+        ...(permissions ? { permissions } : {}),
+      },
       token,
       notice: "Authenticated successfully.",
     };

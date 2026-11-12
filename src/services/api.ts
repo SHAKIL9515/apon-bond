@@ -21,6 +21,16 @@ export async function request<T = any>(
     headers.set("Content-Type", "application/json");
   }
 
+  // Automatically attach stored JWT token if present and not already specified
+  if (!headers.has("Authorization")) {
+    try {
+      const token = typeof localStorage !== "undefined" ? localStorage.getItem("apon-bond-token") : null;
+      if (token) {
+        headers.set("Authorization", `Bearer ${token}`);
+      }
+    } catch {}
+  }
+
   try {
     const res = await fetch(url, {
       ...options,
@@ -38,6 +48,14 @@ export async function request<T = any>(
     }
 
     if (!res.ok) {
+      // Clear expired or invalid session tokens automatically on 401 Unauthorized
+      if (res.status === 401) {
+        try {
+          localStorage.removeItem("apon-bond-token");
+          localStorage.removeItem("apon-bond-user");
+        } catch {}
+      }
+
       const errorMessage =
         json.errors && json.errors.length > 0
           ? json.errors.map((e: any) => e.message).join(", ")
@@ -60,3 +78,28 @@ export async function request<T = any>(
     throw err;
   }
 }
+
+export const api = {
+  get: <T = any>(endpoint: string, options?: RequestInit) =>
+    request<T>(endpoint, { ...options, method: "GET" }),
+  post: <T = any>(endpoint: string, body?: any, options?: RequestInit) =>
+    request<T>(endpoint, {
+      ...options,
+      method: "POST",
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+  put: <T = any>(endpoint: string, body?: any, options?: RequestInit) =>
+    request<T>(endpoint, {
+      ...options,
+      method: "PUT",
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+  patch: <T = any>(endpoint: string, body?: any, options?: RequestInit) =>
+    request<T>(endpoint, {
+      ...options,
+      method: "PATCH",
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+  delete: <T = any>(endpoint: string, options?: RequestInit) =>
+    request<T>(endpoint, { ...options, method: "DELETE" }),
+};

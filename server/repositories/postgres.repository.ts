@@ -1,10 +1,14 @@
 import { getPool } from "../db/client.js";
 import type {
+  ActivityLog,
   Booking,
   ContactMessage,
+  IActivityLogRepository,
   IBookingRepository,
   IContactRepository,
+  IPermissionRepository,
   IUserRepository,
+  Permission,
   Role,
   User,
 } from "./types.js";
@@ -27,6 +31,7 @@ function mapUserRow(row: any): User {
     email: row.email || undefined,
     passwordHash: row.password_hash,
     role: row.role as Role,
+    isActive: row.is_active !== false,
     createdAt: new Date(row.created_at),
   };
 }
@@ -45,6 +50,8 @@ function mapBookingRow(row: any): Booking {
         : String(row.preferred_date).slice(0, 10),
     area: row.area,
     status: row.status,
+    assignedNurseId: row.assigned_nurse_id || null,
+    assignedNurseName: row.assigned_nurse_name || null,
     createdAt: new Date(row.created_at),
   };
 }
@@ -60,19 +67,20 @@ function mapContactRow(row: any): ContactMessage {
 }
 
 export class PostgresUserRepository implements IUserRepository {
-  async create(data: Omit<User, "id" | "createdAt">): Promise<User> {
+  async create(data: Omit<User, "id" | "createdAt" | "isActive"> & { isActive?: boolean }): Promise<User> {
     const pool = getPool();
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const id = `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const phone = normalizeBDPhone(data.phone);
     const email = data.email ? data.email.toLowerCase().trim() : null;
+    const isActive = data.isActive !== false;
 
     const res = await pool.query(
-      `INSERT INTO users (id, full_name, phone, email, password_hash, role)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO users (id, full_name, phone, email, password_hash, role, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *;`,
-      [id, data.fullName, phone, email, data.passwordHash, data.role || "PATIENT"],
+      [id, data.fullName, phone, email, data.passwordHash, data.role || "PATIENT", isActive],
     );
 
     return mapUserRow(res.rows[0]);
@@ -125,6 +133,51 @@ export class PostgresUserRepository implements IUserRepository {
     if (res.rows.length === 0) return null;
     return mapUserRow(res.rows[0]);
   }
+
+  async updateStatus(id: string, isActive: boolean): Promise<User | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `UPDATE users SET is_active = $1 WHERE id = $2 RETURNING *;`,
+      [isActive, id],
+    );
+    if (res.rows.length === 0) return null;
+    return mapUserRow(res.rows[0]);
+  }
+
+  async listByRole(role: Role): Promise<User[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM users WHERE role = $1 ORDER BY created_at DESC;`,
+      [role],
+    );
+    return res.rows.map(mapUserRow);
+  }
+
+  async update(
+    id: string,
+    data: Partial<Pick<User, "fullName" | "phone" | "email">>,
+  ): Promise<User | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const existing = await this.findById(id);
+    if (!existing) return null;
+
+    const fullName = data.fullName !== undefined ? data.fullName : existing.fullName;
+    const phone = data.phone !== undefined ? normalizeBDPhone(data.phone) : existing.phone;
+    const email = data.email !== undefined ? data.email.toLowerCase().trim() : existing.email;
+
+    const res = await pool.query(
+      `UPDATE users SET full_name = $1, phone = $2, email = $3 WHERE id = $4 RETURNING *;`,
+      [fullName, phone, email || null, id],
+    );
+    if (res.rows.length === 0) return null;
+    return mapUserRow(res.rows[0]);
+  }
 }
 
 export class PostgresBookingRepository implements IBookingRepository {
@@ -167,12 +220,53 @@ export class PostgresBookingRepository implements IBookingRepository {
     return mapBookingRow(res.rows[0]);
   }
 
+  async findById(id: string): Promise<Booking | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(`SELECT * FROM bookings WHERE id = $1 LIMIT 1;`, [id]);
+    if (res.rows.length === 0) return null;
+    return mapBookingRow(res.rows[0]);
+  }
+
+  async listByUserId(userId: string): Promise<Booking[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM bookings WHERE user_id = $1 ORDER BY created_at DESC;`,
+      [userId],
+    );
+    return res.rows.map(mapBookingRow);
+  }
+
   async listAll(): Promise<Booking[]> {
     const pool = getPool();
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(`SELECT * FROM bookings ORDER BY created_at DESC;`);
     return res.rows.map(mapBookingRow);
+  }
+
+  async updateStatus(
+    id: string,
+    status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED",
+    assignedNurseId?: string | null,
+    assignedNurseName?: string | null,
+  ): Promise<Booking | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `UPDATE bookings 
+       SET status = $1, 
+           assigned_nurse_id = COALESCE($2, assigned_nurse_id), 
+           assigned_nurse_name = COALESCE($3, assigned_nurse_name) 
+       WHERE id = $4 RETURNING *;`,
+      [status, assignedNurseId ?? null, assignedNurseName ?? null, id],
+    );
+    if (res.rows.length === 0) return null;
+    return mapBookingRow(res.rows[0]);
   }
 }
 
@@ -203,6 +297,141 @@ export class PostgresContactRepository implements IContactRepository {
   }
 }
 
+export class PostgresPermissionRepository implements IPermissionRepository {
+  async getUserPermissions(userId: string): Promise<Permission[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT permission FROM user_permissions WHERE user_id = $1 ORDER BY permission ASC;`,
+      [userId],
+    );
+    return res.rows.map((r: any) => r.permission as Permission);
+  }
+
+  async assignPermissions(
+    userId: string,
+    permissions: Permission[],
+    assignedBy?: string,
+  ): Promise<Permission[]> {
+    if (!permissions || permissions.length === 0) {
+      return this.getUserPermissions(userId);
+    }
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    for (const perm of permissions) {
+      const id = `perm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      await pool.query(
+        `INSERT INTO user_permissions (id, user_id, permission, assigned_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, permission) DO NOTHING;`,
+        [id, userId, perm, assignedBy || null],
+      );
+    }
+    return this.getUserPermissions(userId);
+  }
+
+  async revokePermissions(userId: string, permissions: Permission[]): Promise<void> {
+    if (!permissions || permissions.length === 0) return;
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    await pool.query(
+      `DELETE FROM user_permissions WHERE user_id = $1 AND permission = ANY($2::text[]);`,
+      [userId, permissions],
+    );
+  }
+
+  async setUserPermissions(
+    userId: string,
+    permissions: Permission[],
+    assignedBy?: string,
+  ): Promise<Permission[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+      await client.query(`DELETE FROM user_permissions WHERE user_id = $1;`, [userId]);
+      for (const perm of permissions) {
+        const id = `perm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        await client.query(
+          `INSERT INTO user_permissions (id, user_id, permission, assigned_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (user_id, permission) DO NOTHING;`,
+          [id, userId, perm, assignedBy || null],
+        );
+      }
+      await client.query("COMMIT;");
+    } catch (err) {
+      await client.query("ROLLBACK;");
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    return this.getUserPermissions(userId);
+  }
+}
+
+export class PostgresActivityLogRepository implements IActivityLogRepository {
+  async create(data: Omit<ActivityLog, "id" | "createdAt">): Promise<ActivityLog> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const id = `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const res = await pool.query(
+      `INSERT INTO activity_logs (id, actor_id, actor_name, action, target_type, target_id, details)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *;`,
+      [
+        id,
+        data.actorId || null,
+        data.actorName,
+        data.action,
+        data.targetType,
+        data.targetId || null,
+        data.details ? JSON.stringify(data.details) : null,
+      ],
+    );
+    const row = res.rows[0];
+    return {
+      id: row.id,
+      actorId: row.actor_id || null,
+      actorName: row.actor_name,
+      action: row.action,
+      targetType: row.target_type,
+      targetId: row.target_id || null,
+      details: row.details || undefined,
+      createdAt: new Date(row.created_at),
+    };
+  }
+
+  async listAll(limit = 100): Promise<ActivityLog[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT $1;`,
+      [limit],
+    );
+    return res.rows.map((row: any) => ({
+      id: row.id,
+      actorId: row.actor_id || null,
+      actorName: row.actor_name,
+      action: row.action,
+      targetType: row.target_type,
+      targetId: row.target_id || null,
+      details: row.details || undefined,
+      createdAt: new Date(row.created_at),
+    }));
+  }
+}
+
 export const postgresUserRepository = new PostgresUserRepository();
 export const postgresBookingRepository = new PostgresBookingRepository();
 export const postgresContactRepository = new PostgresContactRepository();
+export const postgresPermissionRepository = new PostgresPermissionRepository();
+export const postgresActivityLogRepository = new PostgresActivityLogRepository();

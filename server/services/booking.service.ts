@@ -58,6 +58,10 @@ export class BookingService {
     return bookingRepository.findByReference(ref);
   }
 
+  async getBookingsByUserId(userId: string): Promise<Booking[]> {
+    return bookingRepository.listByUserId(userId);
+  }
+
   async getAllBookings(): Promise<Booking[]> {
     return bookingRepository.listAll();
   }

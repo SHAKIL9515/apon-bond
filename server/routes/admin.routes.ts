@@ -1,11 +1,212 @@
 import { Router, type Request, type Response } from "express";
 import { getPool, isDatabaseConfigured } from "../db/client.js";
 import { requireAdminAuth } from "../middleware/auth.js";
+import { employeeRoutes } from "./employee.routes.js";
+import {
+  activityLogRepository,
+  bookingRepository,
+  userRepository,
+} from "../repositories/index.js";
 
 export const adminRoutes = Router();
 
 // Enforce admin authentication on all routes in this router
 adminRoutes.use(requireAdminAuth);
+
+// Mount Employee & Custom Permission Administration routes under /api/admin/employees
+adminRoutes.use("/employees", employeeRoutes);
+
+/**
+ * Admin Overview Statistics: GET /api/admin/stats
+ */
+adminRoutes.get("/stats", async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const [patients, nurses, employees, allBookings, activities] = await Promise.all([
+      userRepository.listByRole("PATIENT"),
+      userRepository.listByRole("NURSE"),
+      userRepository.listByRole("EMPLOYEE"),
+      bookingRepository.listAll(),
+      activityLogRepository.listAll(10),
+    ]);
+
+    const pending = allBookings.filter((b) => b.status === "PENDING").length;
+    const confirmed = allBookings.filter((b) => b.status === "CONFIRMED").length;
+    const completed = allBookings.filter((b) => b.status === "COMPLETED").length;
+    const cancelled = allBookings.filter((b) => b.status === "CANCELLED").length;
+
+    res.status(200).json({
+      success: true,
+      data: {
+        counts: {
+          totalBookings: allBookings.length,
+          pendingBookings: pending,
+          confirmedBookings: confirmed,
+          completedBookings: completed,
+          cancelledBookings: cancelled,
+          totalPatients: patients.length,
+          totalNurses: nurses.length,
+          totalEmployees: employees.length,
+        },
+        recentBookings: allBookings.slice(0, 8),
+        recentActivities: activities,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to retrieve admin stats.",
+    });
+  }
+});
+
+/**
+ * Admin Bookings Management: GET /api/admin/bookings
+ */
+adminRoutes.get("/bookings", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const all = await bookingRepository.listAll();
+    const statusFilter = typeof req.query.status === "string" ? req.query.status.toUpperCase() : null;
+    const search = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : null;
+
+    let filtered = all;
+    if (statusFilter && statusFilter !== "ALL") {
+      filtered = filtered.filter((b) => b.status === statusFilter);
+    }
+    if (search) {
+      filtered = filtered.filter(
+        (b) =>
+          b.referenceCode.toLowerCase().includes(search) ||
+          b.patientName.toLowerCase().includes(search) ||
+          b.patientPhone.includes(search) ||
+          b.serviceTitle.toLowerCase().includes(search),
+      );
+    }
+
+    res.status(200).json({
+      success: true,
+      data: filtered,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to fetch bookings.",
+    });
+  }
+});
+
+/**
+ * Admin Update Booking Status & Nurse Assignment: PATCH /api/admin/bookings/:id/status
+ */
+adminRoutes.patch("/bookings/:id/status", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = typeof req.params.id === "string" ? req.params.id : String(req.params.id);
+    const { status, assignedNurseId, assignedNurseName } = req.body;
+
+    const allowed = ["PENDING", "CONFIRMED", "CANCELLED", "COMPLETED"];
+    if (!status || !allowed.includes(status.toUpperCase())) {
+      res.status(400).json({
+        success: false,
+        message: `Invalid status. Allowed values: ${allowed.join(", ")}`,
+      });
+      return;
+    }
+
+    const updated = await bookingRepository.updateStatus(
+      id,
+      status.toUpperCase() as any,
+      assignedNurseId,
+      assignedNurseName,
+    );
+
+    if (!updated) {
+      res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+      return;
+    }
+
+    await activityLogRepository.create({
+      actorName: req.user?.id || "Admin",
+      action: "BOOKING_STATUS_UPDATED",
+      targetType: "BOOKING",
+      targetId: id,
+      details: {
+        referenceCode: updated.referenceCode,
+        newStatus: updated.status,
+        assignedNurse: assignedNurseName || null,
+      },
+    }).catch(() => {});
+
+    res.status(200).json({
+      success: true,
+      message: "Booking status updated successfully.",
+      data: updated,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to update booking status.",
+    });
+  }
+});
+
+/**
+ * Admin Patient Directory: GET /api/admin/patients
+ */
+adminRoutes.get("/patients", async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const patients = await userRepository.listByRole("PATIENT");
+    const safePatients = patients.map(({ passwordHash: _, ...safe }) => safe);
+    res.status(200).json({
+      success: true,
+      data: safePatients,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to fetch patients.",
+    });
+  }
+});
+
+/**
+ * Admin Nurse Directory: GET /api/admin/nurses
+ */
+adminRoutes.get("/nurses", async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const nurses = await userRepository.listByRole("NURSE");
+    const safeNurses = nurses.map(({ passwordHash: _, ...safe }) => safe);
+    res.status(200).json({
+      success: true,
+      data: safeNurses,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to fetch nurses.",
+    });
+  }
+});
+
+/**
+ * Admin Activity Logs (Tamper-evident audit trail): GET /api/admin/activity-logs
+ */
+adminRoutes.get("/activity-logs", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const limit = typeof req.query.limit === "string" ? Math.min(parseInt(req.query.limit, 10) || 50, 200) : 50;
+    const logs = await activityLogRepository.listAll(limit);
+    res.status(200).json({
+      success: true,
+      data: logs,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to fetch activity logs.",
+    });
+  }
+});
 
 /**
  * Secure Database Diagnostic Endpoint: GET /api/admin/db-diagnostics
@@ -69,7 +270,7 @@ adminRoutes.get("/db-diagnostics", async (_req: Request, res: Response): Promise
          is_nullable
        FROM information_schema.columns
        WHERE table_schema = 'public' 
-         AND table_name IN ('users', 'bookings', 'contact_messages')
+         AND table_name IN ('users', 'bookings', 'contact_messages', 'user_permissions')
        ORDER BY table_name, ordinal_position;`
     );
 
@@ -85,7 +286,7 @@ adminRoutes.get("/db-diagnostics", async (_req: Request, res: Response): Promise
          ON tc.constraint_name = kcu.constraint_name 
          AND tc.table_schema = kcu.table_schema
        WHERE tc.table_schema = 'public' 
-         AND tc.table_name IN ('users', 'bookings', 'contact_messages')
+         AND tc.table_name IN ('users', 'bookings', 'contact_messages', 'user_permissions')
        ORDER BY tc.table_name, tc.constraint_type, tc.constraint_name;`
     );
 
@@ -107,6 +308,12 @@ adminRoutes.get("/db-diagnostics", async (_req: Request, res: Response): Promise
     if (existingTables.includes("contact_messages")) {
       const cRes = await client.query("SELECT COUNT(*)::int as count FROM contact_messages;");
       contactCount = cRes.rows[0]?.count ?? 0;
+    }
+
+    let permissionCount = 0;
+    if (existingTables.includes("user_permissions")) {
+      const pRes = await client.query("SELECT COUNT(*)::int as count FROM user_permissions;");
+      permissionCount = pRes.rows[0]?.count ?? 0;
     }
 
     // Role breakdown (anonymized aggregates only, no names, phones, or emails)
@@ -151,6 +358,7 @@ adminRoutes.get("/db-diagnostics", async (_req: Request, res: Response): Promise
         users: userCount,
         bookings: bookingCount,
         contactMessages: contactCount,
+        userPermissions: permissionCount,
       },
       breakdowns: {
         usersByRole,

@@ -1,18 +1,24 @@
 import { isDatabaseConfigured } from "../db/client.js";
 import {
-  inMemoryUserRepository,
+  inMemoryActivityLogRepository,
   inMemoryBookingRepository,
   inMemoryContactRepository,
+  inMemoryPermissionRepository,
+  inMemoryUserRepository,
   serviceRepository,
 } from "./inMemory.repository.js";
 import {
-  postgresUserRepository,
+  postgresActivityLogRepository,
   postgresBookingRepository,
   postgresContactRepository,
+  postgresPermissionRepository,
+  postgresUserRepository,
 } from "./postgres.repository.js";
 import type {
+  IActivityLogRepository,
   IBookingRepository,
   IContactRepository,
+  IPermissionRepository,
   IServiceRepository,
   IUserRepository,
 } from "./types.js";
@@ -39,6 +45,37 @@ export const userRepository: IUserRepository = {
     isDatabaseConfigured()
       ? postgresUserRepository.findById(id)
       : inMemoryUserRepository.findById(id),
+  updateStatus: (id, isActive) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.updateStatus(id, isActive)
+      : inMemoryUserRepository.updateStatus(id, isActive),
+  update: (id, data) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.update(id, data)
+      : inMemoryUserRepository.update(id, data),
+  listByRole: (role) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.listByRole(role)
+      : inMemoryUserRepository.listByRole(role),
+};
+
+export const permissionRepository: IPermissionRepository = {
+  getUserPermissions: (userId) =>
+    isDatabaseConfigured()
+      ? postgresPermissionRepository.getUserPermissions(userId)
+      : inMemoryPermissionRepository.getUserPermissions(userId),
+  assignPermissions: (userId, permissions, assignedBy) =>
+    isDatabaseConfigured()
+      ? postgresPermissionRepository.assignPermissions(userId, permissions, assignedBy)
+      : inMemoryPermissionRepository.assignPermissions(userId, permissions, assignedBy),
+  revokePermissions: (userId, permissions) =>
+    isDatabaseConfigured()
+      ? postgresPermissionRepository.revokePermissions(userId, permissions)
+      : inMemoryPermissionRepository.revokePermissions(userId, permissions),
+  setUserPermissions: (userId, permissions, assignedBy) =>
+    isDatabaseConfigured()
+      ? postgresPermissionRepository.setUserPermissions(userId, permissions, assignedBy)
+      : inMemoryPermissionRepository.setUserPermissions(userId, permissions, assignedBy),
 };
 
 export const bookingRepository: IBookingRepository = {
@@ -50,10 +87,22 @@ export const bookingRepository: IBookingRepository = {
     isDatabaseConfigured()
       ? postgresBookingRepository.findByReference(ref)
       : inMemoryBookingRepository.findByReference(ref),
+  findById: (id) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.findById(id)
+      : inMemoryBookingRepository.findById(id),
+  listByUserId: (userId) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.listByUserId(userId)
+      : inMemoryBookingRepository.listByUserId(userId),
   listAll: () =>
     isDatabaseConfigured()
       ? postgresBookingRepository.listAll()
       : inMemoryBookingRepository.listAll(),
+  updateStatus: (id, status, assignedNurseId, assignedNurseName) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.updateStatus(id, status, assignedNurseId, assignedNurseName)
+      : inMemoryBookingRepository.updateStatus(id, status, assignedNurseId, assignedNurseName),
 };
 
 export const contactRepository: IContactRepository = {
@@ -65,6 +114,17 @@ export const contactRepository: IContactRepository = {
     isDatabaseConfigured()
       ? postgresContactRepository.listAll()
       : inMemoryContactRepository.listAll(),
+};
+
+export const activityLogRepository: IActivityLogRepository = {
+  create: (data) =>
+    isDatabaseConfigured()
+      ? postgresActivityLogRepository.create(data)
+      : inMemoryActivityLogRepository.create(data),
+  listAll: (limit) =>
+    isDatabaseConfigured()
+      ? postgresActivityLogRepository.listAll(limit)
+      : inMemoryActivityLogRepository.listAll(limit),
 };
 
 export { serviceRepository };
