@@ -12,7 +12,7 @@ This guide documents the deployment configuration, environment variables, and pr
 | `NODE_ENV` | Runtime environment | `development` | `production` |
 | `CORS_ORIGIN` | Comma-separated list of allowed frontend domains | `http://localhost:5173,http://localhost:8443` | `https://apon-bond.vercel.app` |
 | `JWT_SECRET` | Secret key for JWT signing | `apon-bond-local-dev-secret-key-2026` | *(generate a 32+ char random string)* |
-| `VITE_API_URL` | *(Optional, frontend)* Target URL for backend API | *(empty / uses Vite proxy)* | `https://apon-bond-api.onrender.com` |
+| `VITE_API_URL` | *(Optional, frontend)* Target URL for backend API | *(empty / uses Vite proxy)* | `https://apon-bond.onrender.com` |
 
 ---
 
@@ -28,7 +28,7 @@ This guide documents the deployment configuration, environment variables, and pr
    * **Build Command**: `npm run client:build`
    * **Output Directory**: `dist`
 5. Configure Environment Variables in Vercel:
-   * `VITE_API_URL`: `https://apon-bond-api.onrender.com` (Your Render backend URL)
+   * `VITE_API_URL`: `https://apon-bond.onrender.com` (Your live Render backend URL)
 6. Deploy! Vercel will automatically apply [`vercel.json`](./vercel.json) for client-side routing.
 
 ---
