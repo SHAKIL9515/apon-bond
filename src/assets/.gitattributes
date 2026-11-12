@@ -1,0 +1,3 @@
+# Store bundled assets directly in Git as binary files without LFS hydration.
+* -filter -diff -merge -text
+images/* -filter -diff -merge -text

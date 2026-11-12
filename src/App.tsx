@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import heroPhoto from "./assets/images/home-care.jpg";
+import nursePhoto from "./assets/images/nursing.jpg";
+import patientPhoto from "./assets/images/patient-care.jpg";
+import elderlyPhoto from "./assets/images/elderly-care.jpg";
+import babyPhoto from "./assets/images/mother-baby.jpg";
 import { fetchCategories, fetchServices, type Category, type Service } from "./services/serviceApi";
 import { submitBooking, type Booking } from "./services/bookingApi";
 import { loginUser, registerUser, type AuthUser } from "./services/authApi";
@@ -134,12 +139,24 @@ function Logo({ headerWordmark = false }: { headerWordmark?: boolean }) {
 }
 
 const images = {
-  hero: "/images/home-care.jpg",
-  nurse: "/images/nursing.jpg",
-  patient: "/images/patient-care.jpg",
-  elderly: "/images/elderly-care.jpg",
-  baby: "/images/mother-baby.jpg",
+  hero: heroPhoto,
+  nurse: nursePhoto,
+  patient: patientPhoto,
+  elderly: elderlyPhoto,
+  baby: babyPhoto,
 };
+
+const imageMap: Record<string, string> = {
+  "/images/home-care.jpg": heroPhoto,
+  "/images/nursing.jpg": nursePhoto,
+  "/images/patient-care.jpg": patientPhoto,
+  "/images/elderly-care.jpg": elderlyPhoto,
+  "/images/mother-baby.jpg": babyPhoto,
+};
+
+function resolveImage(path: string): string {
+  return imageMap[path] || path;
+}
 const initialCategories: Category[] = [
   { id: "cat-1", name: "Home Nursing", bn: "হোম নার্সিং", image: images.nurse, icon: "plus" },
   { id: "cat-2", name: "Patient Care", bn: "রোগীর যত্ন", image: images.patient, icon: "heart" },
@@ -843,7 +860,7 @@ export default function App() {
                   onClick={() => chooseCategory(category.name)}
                 >
                   <div className="category-image">
-                    <img src={category.image} alt="" loading="lazy" />
+                    <img src={resolveImage(category.image)} alt="" loading="lazy" />
                     <span className="category-icon">
                       <Icon name={(category.icon as IconName) || "heart"} size={20} />
                     </span>
@@ -901,7 +918,7 @@ export default function App() {
               {filteredServices.map((service) => (
                 <article className="service-card" key={service.title}>
                   <div className="service-image">
-                    <img src={service.image} alt={service.title} loading="lazy" />
+                    <img src={resolveImage(service.image)} alt={service.title} loading="lazy" />
                     {service.tag && (
                       <span className="service-tag">
                         <span />
@@ -1170,7 +1187,7 @@ export default function App() {
           )}
           {modal.type === "details" && (
             <>
-              <img className="detail-image" src={modal.service.image} alt={modal.service.title} />
+              <img className="detail-image" src={resolveImage(modal.service.image)} alt={modal.service.title} />
               <p className="modal-description">
                 {bn ? modal.service.bnDescription : modal.service.description}
               </p>
