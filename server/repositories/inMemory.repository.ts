@@ -155,7 +155,7 @@ function normalizeBDPhone(phone: string): string {
   return cleaned;
 }
 
-class InMemoryUserRepository implements IUserRepository {
+export class InMemoryUserRepository implements IUserRepository {
   private users: User[] = [];
 
   async create(
@@ -291,7 +291,7 @@ class InMemoryContactRepository implements IContactRepository {
   }
 }
 
-class InMemoryActivityLogRepository implements IActivityLogRepository {
+export class InMemoryActivityLogRepository implements IActivityLogRepository {
   private logs: ActivityLog[] = [];
 
   async create(data: Omit<ActivityLog, "id" | "createdAt">): Promise<ActivityLog> {

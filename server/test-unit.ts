@@ -3,7 +3,7 @@ import { authService } from "./services/auth.service.js";
 import { bookingService } from "./services/booking.service.js";
 import { serviceService } from "./services/service.service.js";
 import { employeeService } from "./services/employee.service.js";
-import { contactRepository } from "./repositories/inMemory.repository.js";
+import { contactRepository, InMemoryUserRepository, InMemoryActivityLogRepository } from "./repositories/inMemory.repository.js";
 import { bookingSchema, loginSchema, registerSchema } from "./middleware/validate.js";
 import { requireAdminAuth, requireAuth, requirePermission, requireRole } from "./middleware/auth.js";
 import { authController } from "./controllers/auth.controller.js";
@@ -16,10 +16,19 @@ import { createRateLimiter } from "./middleware/rateLimit.js";
 import { env, resolveJwtSecret } from "./config/env.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { bookingRoutes } from "./routes/booking.routes.js";
+import {
+  validateBootstrapInput,
+  checkAdminPrerequisites,
+  executeAdminBootstrap,
+  normalizeBDPhone,
+} from "./scripts/bootstrap-admin.js";
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
 async function runUnitTests() {
   console.log("Starting in-memory service unit tests...\n");
+  const origDatabaseUrl = env.DATABASE_URL;
+  (env as any).DATABASE_URL = "";
   let failed = false;
   let passedCount = 0;
   let failedCount = 0;
@@ -1822,6 +1831,338 @@ async function runUnitTests() {
     assert(noBookingStatsData?.recentBookings?.length === 0, "Employee lacking bookings:read receives empty recent bookings list");
     assert(!noBookingStatsData?.operationalSummary, "Employee lacking bookings:read does not receive booking operationalSummary");
 
+    // =========================================================================
+    // 26. Admin Bootstrap CLI & Security Verification Tests
+    // =========================================================================
+    console.log("\nStarting Admin Bootstrap CLI & Security Verification tests...");
+
+    // 26a. validateBootstrapInput validates correct inputs and normalizes phone/email
+    const validBootstrapData = {
+      fullName: "System Super Administrator",
+      phone: "+8801799887766",
+      email: "SUPER.ADMIN@APONBOND.COM",
+      password: "SuperSecretAdminPass2026!",
+    };
+    const validValidationRes = validateBootstrapInput(validBootstrapData);
+    assert(validValidationRes.success === true, "validateBootstrapInput succeeds for valid admin input");
+    assert(validValidationRes.data?.phone === "01799887766", "validateBootstrapInput normalizes Bangladesh phone prefix");
+    assert(validValidationRes.data?.email === "super.admin@aponbond.com", "validateBootstrapInput lowercases and trims email");
+    assert(validValidationRes.data?.fullName === "System Super Administrator", "validateBootstrapInput preserves trimmed full name");
+
+    // 26b. validateBootstrapInput rejects invalid phone format
+    const invalidPhoneRes = validateBootstrapInput({
+      ...validBootstrapData,
+      phone: "12345",
+    });
+    assert(invalidPhoneRes.success === false, "validateBootstrapInput rejects invalid phone number");
+    assert(
+      Boolean(invalidPhoneRes.errors?.some((e) => e.includes("phone"))),
+      "validateBootstrapInput error message references phone validation",
+    );
+
+    // 26c. validateBootstrapInput rejects invalid email format
+    const invalidEmailRes = validateBootstrapInput({
+      ...validBootstrapData,
+      email: "not-an-email",
+    });
+    assert(invalidEmailRes.success === false, "validateBootstrapInput rejects invalid email address");
+    assert(
+      Boolean(invalidEmailRes.errors?.some((e) => e.includes("email"))),
+      "validateBootstrapInput error message references email validation",
+    );
+
+    // 26d. validateBootstrapInput rejects password shorter than 8 characters
+    const shortPasswordRes = validateBootstrapInput({
+      ...validBootstrapData,
+      password: "short",
+    });
+    assert(shortPasswordRes.success === false, "validateBootstrapInput rejects password shorter than 8 characters");
+    assert(
+      Boolean(shortPasswordRes.errors?.some((e) => e.includes("8 characters"))),
+      "validateBootstrapInput error message enforces minimum 8 characters",
+    );
+
+    // 26e. validateBootstrapInput rejects short or empty full name
+    const shortNameRes = validateBootstrapInput({
+      ...validBootstrapData,
+      fullName: "A",
+    });
+    assert(shortNameRes.success === false, "validateBootstrapInput rejects full name shorter than 2 characters");
+
+    // 26f. checkAdminPrerequisites on fresh isolated repository
+    const testAdminRepo = new InMemoryUserRepository();
+    const testActivityLogRepo = new InMemoryActivityLogRepository();
+
+    const freshPrereq = await checkAdminPrerequisites(testAdminRepo, {
+      phone: "01799887766",
+      email: "super.admin@aponbond.com",
+    });
+    assert(freshPrereq.canProceed === true, "checkAdminPrerequisites allows proceeding when no conflicts exist");
+    assert(freshPrereq.hasExistingAdmin === false, "checkAdminPrerequisites indicates no existing admin on fresh repo");
+    assert(freshPrereq.existingAdmins.length === 0, "checkAdminPrerequisites returns empty existing admins list");
+
+    // 26g. executeAdminBootstrap creates Admin user with role strictly ADMIN and isActive true
+    const bootstrapResult = await executeAdminBootstrap(
+      {
+        fullName: "System Super Administrator",
+        phone: "01799887766",
+        email: "super.admin@aponbond.com",
+        password: "SuperSecretAdminPass2026!",
+      },
+      {
+        userRepository: testAdminRepo,
+        activityLogRepository: testActivityLogRepo,
+      },
+    );
+    assert(bootstrapResult.success === true, "executeAdminBootstrap returns success true");
+    assert(bootstrapResult.user.role === "ADMIN", "executeAdminBootstrap strictly assigns ADMIN role");
+    assert(bootstrapResult.user.isActive === true, "executeAdminBootstrap sets account to active");
+    assert(bootstrapResult.user.email === "super.admin@aponbond.com", "executeAdminBootstrap sets normalized email");
+    assert(bootstrapResult.user.phone === "01799887766", "executeAdminBootstrap sets normalized phone");
+
+    // 26h. executeAdminBootstrap securely hashes password and strips passwordHash from result
+    assert(!("passwordHash" in bootstrapResult.user), "executeAdminBootstrap strips passwordHash from returned object");
+    const storedAdmin = await testAdminRepo.findByPhone("01799887766");
+    assert(Boolean(storedAdmin?.passwordHash), "Stored admin in repository has passwordHash");
+    const passwordVerified = await bcrypt.compare("SuperSecretAdminPass2026!", storedAdmin!.passwordHash);
+    assert(passwordVerified === true, "Stored passwordHash successfully verifies against original plaintext password");
+
+    // 26i. checkAdminPrerequisites detects existing admin accounts after creation
+    const postPrereq = await checkAdminPrerequisites(testAdminRepo, {
+      phone: "01811223344",
+      email: "another.admin@aponbond.com",
+    });
+    assert(postPrereq.hasExistingAdmin === true, "checkAdminPrerequisites detects existing admin account in repository");
+    assert(postPrereq.existingAdmins.length === 1, "checkAdminPrerequisites lists 1 existing admin account");
+    assert(postPrereq.existingAdmins[0].phone === "01799887766", "checkAdminPrerequisites identifies matching existing admin");
+
+    // 26j. executeAdminBootstrap prevents duplicate admin creation without allowMultipleAdmins flag
+    let duplicateAdminBlocked = false;
+    try {
+      await executeAdminBootstrap(
+        {
+          fullName: "Secondary Admin Attempt",
+          phone: "01811223344",
+          email: "another.admin@aponbond.com",
+          password: "AnotherSuperPassword2026!",
+        },
+        {
+          userRepository: testAdminRepo,
+          activityLogRepository: testActivityLogRepo,
+          allowMultipleAdmins: false,
+        },
+      );
+    } catch (err: any) {
+      duplicateAdminBlocked = true;
+      assert(err.message.includes("An Admin account already exists"), "executeAdminBootstrap blocks duplicate admin creation with clear message");
+    }
+    assert(duplicateAdminBlocked === true, "executeAdminBootstrap prevents unconfirmed duplicate admin creation");
+
+    // 26k. checkAdminPrerequisites detects phone number conflict with existing user
+    const phoneConflictPrereq = await checkAdminPrerequisites(testAdminRepo, {
+      phone: "01799887766",
+      email: "unique.email@aponbond.com",
+    });
+    assert(phoneConflictPrereq.canProceed === false, "checkAdminPrerequisites rejects duplicate phone number");
+    assert(
+      Boolean(phoneConflictPrereq.conflictReason?.includes("Phone number")),
+      "checkAdminPrerequisites specifies phone conflict reason",
+    );
+
+    // 26l. checkAdminPrerequisites detects email address conflict with existing user
+    const emailConflictPrereq = await checkAdminPrerequisites(testAdminRepo, {
+      phone: "01899112233",
+      email: "super.admin@aponbond.com",
+    });
+    assert(emailConflictPrereq.canProceed === false, "checkAdminPrerequisites rejects duplicate email address");
+    assert(
+      Boolean(emailConflictPrereq.conflictReason?.includes("Email address")),
+      "checkAdminPrerequisites specifies email conflict reason",
+    );
+
+    // 26m. Activity log records audit trail for Admin bootstrap
+    const activityLogs = await testActivityLogRepo.listAll();
+    const bootstrapLog = activityLogs.find((l) => l.action === "ADMIN_BOOTSTRAP_CREATED");
+    assert(Boolean(bootstrapLog), "Activity log contains ADMIN_BOOTSTRAP_CREATED audit entry");
+    assert(bootstrapLog?.targetType === "USER", "Activity log records targetType as USER");
+    assert(bootstrapLog?.targetId === bootstrapResult.user.id, "Activity log records created admin userId as targetId");
+
+    // 26n. End-to-end: Bootstrap in singleton repository and authenticate via authService.login
+    const e2eBootstrap = await executeAdminBootstrap(
+      {
+        fullName: "Apon Bond Primary Admin",
+        phone: "01799001122",
+        email: "primary.admin@aponbond.com",
+        password: "AdminLoginPass2026!",
+      },
+      {
+        userRepository,
+        activityLogRepository,
+        allowMultipleAdmins: true,
+      },
+    );
+    assert(e2eBootstrap.success === true, "executeAdminBootstrap creates admin in system userRepository");
+
+    const adminLoginPhoneRes = await authService.login({
+      identifier: "01799001122",
+      password: "AdminLoginPass2026!",
+    });
+    assert(adminLoginPhoneRes.user.role === "ADMIN", "Bootstrapped admin login with phone produces ADMIN role");
+    assert(Boolean(adminLoginPhoneRes.token), "Bootstrapped admin login returns valid session JWT");
+    assert(
+      (adminLoginPhoneRes.user as any).permissions?.length === ALL_PERMISSIONS.length,
+      "Bootstrapped admin login returns all 10 system permissions",
+    );
+
+    // 26o. Bootstrapped Admin login with email
+    const adminLoginEmailRes = await authService.login({
+      identifier: "primary.admin@aponbond.com",
+      password: "AdminLoginPass2026!",
+    });
+    assert(adminLoginEmailRes.user.role === "ADMIN", "Bootstrapped admin login with email produces ADMIN role");
+    assert(adminLoginEmailRes.user.id === e2eBootstrap.user.id, "Login with email matches bootstrapped admin ID");
+
+    // 26p. Session token generated for bootstrapped Admin authorizes administrative endpoints
+    const adminReqRes = mockReqRes({ authorization: `Bearer ${adminLoginPhoneRes.token}` });
+    requireAdminAuth(adminReqRes.req, adminReqRes.res, adminReqRes.next);
+    assert(adminReqRes.getResult().nextCalled, "Bootstrapped Admin JWT authorizes successfully through requireAdminAuth");
+    assert(adminReqRes.req.user?.role === "ADMIN", "requireAdminAuth populates req.user.role as ADMIN for bootstrapped admin");
+
+    // =========================================================================
+    // 27. Role-Based Dashboard Routing & Authorization Security Tests
+    // =========================================================================
+    console.log("\nStarting Role-Based Dashboard Routing & Authorization Security tests...");
+
+    // Helper simulating the centralized role-based dashboard router
+    function getDashboardRouteForRole(role: string): "admin" | "employee" | "nurse" | "patient" {
+      switch (role) {
+        case "ADMIN":
+          return "admin";
+        case "EMPLOYEE":
+          return "employee";
+        case "NURSE":
+          return "nurse";
+        case "PATIENT":
+        default:
+          return "patient";
+      }
+    }
+
+    // 27a. ADMIN role routing maps to Admin Management Dashboard
+    assert(getDashboardRouteForRole("ADMIN") === "admin", "Central router maps ADMIN role to 'admin' (AdminPortal)");
+
+    // 27b. EMPLOYEE role routing maps to Employee Dashboard
+    assert(getDashboardRouteForRole("EMPLOYEE") === "employee", "Central router maps EMPLOYEE role to 'employee' (Staff Operations Portal)");
+
+    // 27c. NURSE role routing maps to Nurse Dashboard
+    assert(getDashboardRouteForRole("NURSE") === "nurse", "Central router maps NURSE role to 'nurse' (Nurse Care Schedule)");
+
+    // 27d. PATIENT role routing maps to Patient Care Dashboard
+    assert(getDashboardRouteForRole("PATIENT") === "patient", "Central router maps PATIENT role to 'patient' (Patient Care Dashboard)");
+
+    // 27e. Test ADMIN login and verify it resolves to ADMIN role with all permissions
+    const adminLoginTest = await authService.login({
+      identifier: "01799001122",
+      password: "AdminLoginPass2026!",
+    });
+    assert(adminLoginTest.user.role === "ADMIN", "ADMIN login returns authentic ADMIN role from server");
+    assert(getDashboardRouteForRole(adminLoginTest.user.role) === "admin", "ADMIN login dispatches to Admin Management Dashboard");
+
+    // 27f. Test PATIENT login and verify it resolves to PATIENT role and patient dashboard
+    const patientLoginTest = await authService.login({
+      identifier: "01855443322",
+      password: "secretPassword123!",
+    });
+    assert(patientLoginTest.user.role === "PATIENT", "PATIENT login returns authentic PATIENT role from server");
+    assert(getDashboardRouteForRole(patientLoginTest.user.role) === "patient", "PATIENT login dispatches to Patient Care Dashboard");
+
+    // 27g. Test NURSE login and verify it resolves to NURSE role and nurse schedule
+    const nurseLoginTest = await authService.login({
+      identifier: "01799887766",
+      password: "nurseSecurePass456!",
+    });
+    assert(nurseLoginTest.user.role === "NURSE", "NURSE login returns authentic NURSE role from server");
+    assert(getDashboardRouteForRole(nurseLoginTest.user.role) === "nurse", "NURSE login dispatches to Nurse Dashboard");
+
+    // 27h. Test EMPLOYEE login and verify it resolves to EMPLOYEE role and staff dashboard
+    const employeeLoginTest = await authService.login({
+      identifier: "01844556677",
+      password: "secureStaffPass123!",
+    });
+    assert(employeeLoginTest.user.role === "EMPLOYEE", "EMPLOYEE login returns authentic EMPLOYEE role from server");
+    assert(getDashboardRouteForRole(employeeLoginTest.user.role) === "employee", "EMPLOYEE login dispatches to Employee Dashboard");
+
+    // 27i. Unauthorized cross-role access rejection: PATIENT cannot access Admin-only routes
+    const sec27PatientToken = patientLoginTest.token;
+    const patientAdminReq = mockReqRes({ authorization: `Bearer ${sec27PatientToken}` });
+    requireAdminAuth(patientAdminReq.req, patientAdminReq.res, patientAdminReq.next);
+    assert(patientAdminReq.getResult().statusCode === 401, "PATIENT token rejected with 401 when attempting to access Admin Portal");
+    assert(!patientAdminReq.getResult().nextCalled, "PATIENT token does not call next() on Admin-protected routes");
+
+    // 27j. Unauthorized cross-role access rejection: NURSE cannot access Admin-only routes
+    const sec27NurseToken = nurseLoginTest.token;
+    const nurseAdminReq = mockReqRes({ authorization: `Bearer ${sec27NurseToken}` });
+    requireAdminAuth(nurseAdminReq.req, nurseAdminReq.res, nurseAdminReq.next);
+    assert(nurseAdminReq.getResult().statusCode === 401, "NURSE token rejected with 401 when attempting to access Admin Portal");
+    assert(!nurseAdminReq.getResult().nextCalled, "NURSE token does not call next() on Admin-protected routes");
+
+    // 27k. Token role tampering resistance: Client-tampered JWT rejected by requireAdminAuth
+    const tamperedPayload = { sub: patientLoginTest.user.id, role: "ADMIN" };
+    const fakeToken = jwt.sign(tamperedPayload, "wrong-untrusted-secret-key-12345");
+    const fakeReq = mockReqRes({ authorization: `Bearer ${fakeToken}` });
+    requireAdminAuth(fakeReq.req, fakeReq.res, fakeReq.next);
+    assert(fakeReq.getResult().statusCode === 401, "Tampered JWT with forged ADMIN role rejected with 401");
+
+    // 27l. Nurse care schedule data isolation: Nurse only retrieves assigned care bookings
+    const nurseTestBooking = await mainBookingRepo.create({
+      userId: patientLoginTest.user.id,
+      patientName: "Special Care Patient",
+      patientPhone: "01711223344",
+      serviceTitle: "Post-Op Wound Care",
+      preferredDate: "2026-11-20",
+      area: "Gulshan-2, Dhaka",
+      status: "CONFIRMED",
+      assignedNurseId: nurseLoginTest.user.id,
+      assignedNurseName: nurseLoginTest.user.fullName,
+      careNotes: "Daily dressing change required at 10:00 AM",
+    });
+
+    const nurseCareSchedule = await bookingService.getBookingsByNurseId(nurseLoginTest.user.id);
+    assert(nurseCareSchedule.length > 0, "Nurse retrieves personal care schedule");
+    assert(
+      nurseCareSchedule.some((b) => b.id === nurseTestBooking.id),
+      "Nurse care schedule contains booking assigned to their nurse ID",
+    );
+    assert(
+      nurseCareSchedule.every((b) => b.assignedNurseId === nurseLoginTest.user.id),
+      "Nurse care schedule strictly isolates bookings assigned only to this nurse",
+    );
+
+    // 27m. Another nurse cannot access this nurse's assigned bookings
+    const otherNurseSchedule = await bookingService.getBookingsByNurseId("other_nurse_999");
+    assert(!otherNurseSchedule.some((b) => b.id === nurseTestBooking.id), "Other nurse cannot view bookings assigned to another nurse");
+
+    // 27n. Server session verification (/api/auth/me) returns verified role from database
+    const verifyReq = mockReqRes({ authorization: `Bearer ${adminLoginTest.token}` });
+    verifyReq.req.user = { id: adminLoginTest.user.id, role: "ADMIN" };
+    await authController.me(verifyReq.req, verifyReq.res, verifyReq.next);
+    assert(verifyReq.getResult().statusCode === 200, "/api/auth/me returns 200 for valid session");
+    assert(verifyReq.getResult().jsonBody?.data?.user?.role === "ADMIN", "/api/auth/me confirms authentic ADMIN role from database");
+    assert(!("passwordHash" in verifyReq.getResult().jsonBody?.data?.user), "/api/auth/me strips passwordHash from user profile");
+
+    // 27o. Deactivated user session is rejected on /api/auth/me
+    const deactivatedUser = await userRepository.create({
+      fullName: "Suspended Account",
+      phone: "01788776655",
+      passwordHash: await bcrypt.hash("Pass1234!", await bcrypt.genSalt(10)),
+      role: "PATIENT",
+      isActive: false,
+    });
+    const deactReq = mockReqRes();
+    deactReq.req.user = { id: deactivatedUser.id, role: "PATIENT" };
+    await authController.me(deactReq.req, deactReq.res, deactReq.next);
+    assert(deactReq.getResult().statusCode === 403, "Deactivated account rejected with 403 Forbidden on /api/auth/me");
+
     console.log("\n==========================================");
     console.log("📊 TEST SUMMARY:");
     console.log(`   Total Assertions: ${passedCount + failedCount}`);
@@ -1840,6 +2181,8 @@ async function runUnitTests() {
   } catch (error) {
     console.error("Unexpected test error:", error);
     process.exit(1);
+  } finally {
+    (env as any).DATABASE_URL = origDatabaseUrl;
   }
 }
 

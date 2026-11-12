@@ -12,6 +12,7 @@
     "server:build": "tsc -p tsconfig.server.json",
     "server:start": "node dist-server/server/index.js",
     "test": "tsx server/test-unit.ts",
+    "seed:admin": "tsx server/scripts/bootstrap-admin.ts",
     "build": "npm run client:build && npm run server:build"
   },
   "dependencies": {
