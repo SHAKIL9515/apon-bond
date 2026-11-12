@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { authService } from "./services/auth.service.js";
 import { bookingService } from "./services/booking.service.js";
 import { serviceService } from "./services/service.service.js";

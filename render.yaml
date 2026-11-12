@@ -3,7 +3,7 @@ services:
     name: apon-bond-api
     env: node
     plan: free
-    buildCommand: npm install && npm run server:build
+    buildCommand: npm install --include=dev && npm run server:build
     startCommand: npm run server:start
     envVars:
       - key: NODE_ENV

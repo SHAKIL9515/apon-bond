@@ -45,7 +45,7 @@ This guide documents the deployment configuration, environment variables, and pr
 2. Connect your repository.
 3. Configure:
    * **Runtime**: `Node`
-   * **Build Command**: `npm install && npm run server:build`
+   * **Build Command**: `npm install --include=dev && npm run server:build`
    * **Start Command**: `npm run server:start`
 4. Add Environment Variables:
    * `NODE_ENV`: `production`

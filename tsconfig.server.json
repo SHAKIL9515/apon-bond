@@ -4,6 +4,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
+    "types": ["node"],
     "outDir": "./dist-server",
     "rootDir": "./",
     "strict": true,
@@ -12,5 +13,10 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true
   },
-  "include": ["server/**/*"]
+  "include": ["server/**/*"],
+  "exclude": [
+    "server/test-unit.ts",
+    "server/**/*.test.ts",
+    "server/**/*.spec.ts"
+  ]
 }
