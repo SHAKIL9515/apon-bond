@@ -58,6 +58,7 @@ class InMemoryBookingRepository implements IBookingRepository {
       status: "PENDING",
       createdAt: new Date(),
       ...data,
+      userId: data.userId || null,
     };
     this.bookings.push(booking);
     return booking;

@@ -420,6 +420,7 @@ export default function App() {
 
     try {
       const response = await submitBooking({
+        userId: currentUser?.id || null,
         patientName,
         patientPhone,
         serviceTitle,

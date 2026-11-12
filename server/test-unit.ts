@@ -3,21 +3,26 @@ import { authService } from "./services/auth.service.js";
 import { bookingService } from "./services/booking.service.js";
 import { serviceService } from "./services/service.service.js";
 import { contactRepository } from "./repositories/inMemory.repository.js";
-import { loginSchema } from "./middleware/validate.js";
+import { bookingSchema, loginSchema } from "./middleware/validate.js";
 import { requireAdminAuth } from "./middleware/auth.js";
-import { env } from "./config/env.js";
+import { env, resolveJwtSecret } from "./config/env.js";
 import jwt from "jsonwebtoken";
 
 async function runUnitTests() {
   console.log("Starting in-memory service unit tests...\n");
   let failed = false;
+  let passedCount = 0;
+  let failedCount = 0;
+  const skippedCount = 0;
 
   function assert(condition: boolean, message: string) {
     if (!condition) {
       console.error(`❌ FAILED: ${message}`);
       failed = true;
+      failedCount++;
     } else {
       console.log(`✅ PASSED: ${message}`);
+      passedCount++;
     }
   }
 
@@ -59,6 +64,27 @@ async function runUnitTests() {
       area: "Uttara Sector 7, Dhaka",
     });
     assert(bookingResult1.booking.referenceCode !== bookingResult2.booking.referenceCode, "Booking references are unique");
+    assert(bookingResult1.booking.userId === null, "Guest booking with omitted userId stores null");
+
+    const bookingWithNullUser = await bookingService.createBooking({
+      userId: null,
+      patientName: "Guest Patient Two",
+      patientPhone: "01799887766",
+      serviceTitle: "Compassionate Elderly Care",
+      preferredDate: "2026-11-28",
+      area: "Mirpur, Dhaka",
+    });
+    assert(bookingWithNullUser.booking.userId === null, "Guest booking with explicit null userId stores null");
+
+    const bookingWithUser = await bookingService.createBooking({
+      userId: "usr_test_patient_123",
+      patientName: "Kamal Hossain",
+      patientPhone: "01855443322",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-27",
+      area: "Banani, Dhaka",
+    });
+    assert(bookingWithUser.booking.userId === "usr_test_patient_123", "Booking associates with registered user ID");
 
     // 5. Booking Retrieval by Reference
     const foundBooking = await bookingService.getBookingByReference(bookingResult1.booking.referenceCode);
@@ -195,6 +221,44 @@ async function runUnitTests() {
     });
     assert(!emptyLogin.success, "loginSchema rejects empty identifier");
 
+    const validBooking = bookingSchema.safeParse({
+      userId: "usr_123",
+      patientName: "Valid Patient",
+      patientPhone: "01712345678",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-30",
+      area: "Dhanmondi, Dhaka",
+    });
+    assert(validBooking.success, "bookingSchema accepts valid booking with YYYY-MM-DD date and optional userId");
+
+    const validGuestBookingOmitted = bookingSchema.safeParse({
+      patientName: "Guest Patient",
+      patientPhone: "01712345678",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-30",
+      area: "Dhanmondi, Dhaka",
+    });
+    assert(validGuestBookingOmitted.success, "bookingSchema accepts guest booking with omitted userId");
+
+    const validGuestBookingNull = bookingSchema.safeParse({
+      userId: null,
+      patientName: "Guest Patient",
+      patientPhone: "01712345678",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-30",
+      area: "Dhanmondi, Dhaka",
+    });
+    assert(validGuestBookingNull.success, "bookingSchema accepts guest booking with explicit null userId");
+
+    const invalidDateBooking = bookingSchema.safeParse({
+      patientName: "Valid Patient",
+      patientPhone: "01712345678",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "tomorrow",
+      area: "Dhanmondi, Dhaka",
+    });
+    assert(!invalidDateBooking.success, "bookingSchema rejects non-YYYY-MM-DD date format");
+
     // 13. Contact Message
     const contactMsg = await contactRepository.create({
       name: "Tariqul Islam",
@@ -293,7 +357,72 @@ async function runUnitTests() {
       (env as any).NODE_ENV = origNodeEnv;
     }
 
+    // 15. JWT_SECRET Configuration Safety
+    // 15a. Valid production secret (>= 32 characters)
+    const validProdSecret = "production-secret-must-be-at-least-32-chars-long";
+    const resolvedValid = resolveJwtSecret("production", validProdSecret);
+    assert(resolvedValid === validProdSecret, "resolveJwtSecret accepts valid production secret >= 32 characters");
+
+    // 15b. Missing production secret throws fatal error
+    let missingProdFailed = false;
+    let missingProdMsg = "";
+    try {
+      resolveJwtSecret("production", undefined);
+    } catch (err: any) {
+      missingProdFailed = true;
+      missingProdMsg = err.message;
+    }
+    assert(missingProdFailed, "resolveJwtSecret throws error when production secret is missing");
+    assert(
+      missingProdMsg.includes("mandatory in production"),
+      "Missing production secret error message is clear and does not expose secret"
+    );
+
+    // 15c. Empty or whitespace production secret throws fatal error
+    let emptyProdFailed = false;
+    try {
+      resolveJwtSecret("production", "   ");
+    } catch (err: any) {
+      emptyProdFailed = true;
+    }
+    assert(emptyProdFailed, "resolveJwtSecret throws error when production secret is whitespace");
+
+    // 15d. Production secret shorter than 32 characters throws fatal error
+    let shortProdFailed = false;
+    let shortProdMsg = "";
+    try {
+      resolveJwtSecret("production", "short-secret-only-25-chars");
+    } catch (err: any) {
+      shortProdFailed = true;
+      shortProdMsg = err.message;
+    }
+    assert(shortProdFailed, "resolveJwtSecret throws error when production secret is shorter than 32 chars");
+    assert(
+      shortProdMsg.includes("at least 32 characters"),
+      "Short production secret error message requires at least 32 characters without leaking value"
+    );
+
+    // 15e. Development fallback behavior when secret is unset in non-production
+    const resolvedDevFallback = resolveJwtSecret("development", undefined);
+    assert(
+      resolvedDevFallback === "apon-bond-local-dev-secret-key-2026",
+      "resolveJwtSecret uses development fallback when secret is unset in non-production"
+    );
+
+    // 15f. Custom secret preserved in development
+    const resolvedCustomDev = resolveJwtSecret("development", "custom-local-secret");
+    assert(
+      resolvedCustomDev === "custom-local-secret",
+      "resolveJwtSecret accepts custom secret in non-production environment"
+    );
+
     console.log("\n==========================================");
+    console.log("📊 TEST SUMMARY:");
+    console.log(`   Total Assertions: ${passedCount + failedCount}`);
+    console.log(`   Passed:           ${passedCount}`);
+    console.log(`   Failed:           ${failedCount}`);
+    console.log(`   Skipped:          ${skippedCount}`);
+    console.log("==========================================");
     if (failed) {
       console.error("❌ UNIT TESTS FAILED!");
       process.exit(1);

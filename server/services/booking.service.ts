@@ -2,6 +2,7 @@ import { bookingRepository, serviceRepository } from "../repositories/index.js";
 import type { Booking } from "../repositories/types.js";
 
 export interface CreateBookingDTO {
+  userId?: string | null;
   patientName: string;
   patientPhone: string;
   serviceTitle: string;
@@ -38,6 +39,7 @@ export class BookingService {
     }
 
     const booking = await bookingRepository.create({
+      userId: data.userId,
       referenceCode,
       patientName: data.patientName,
       patientPhone: data.patientPhone,

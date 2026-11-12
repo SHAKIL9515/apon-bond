@@ -15,6 +15,7 @@ export interface User {
 
 export interface Booking {
   id: string;
+  userId?: string | null;
   referenceCode: string;
   patientName: string;
   patientPhone: string;

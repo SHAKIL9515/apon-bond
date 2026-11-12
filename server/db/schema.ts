@@ -40,16 +40,47 @@ export async function initializeDatabase(): Promise<boolean> {
     await client.query(`
       CREATE TABLE IF NOT EXISTS bookings (
         id VARCHAR(64) PRIMARY KEY,
+        user_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
         reference_code VARCHAR(32) NOT NULL UNIQUE,
         patient_name VARCHAR(100) NOT NULL,
         patient_phone VARCHAR(20) NOT NULL,
         service_title VARCHAR(150) NOT NULL,
-        preferred_date VARCHAR(50) NOT NULL,
+        preferred_date DATE NOT NULL,
         area VARCHAR(150) NOT NULL,
         status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_bookings_reference ON bookings(reference_code);
+      CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
+    `);
+
+    // Safe migration: ensure user_id column with foreign key exists if table was created previously
+    await client.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'user_id'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN user_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
+          CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
+        END IF;
+      END $$;
+    `);
+
+    // Safe migration: migrate preferred_date from VARCHAR(50) to DATE if needed
+    await client.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' 
+            AND column_name = 'preferred_date' 
+            AND data_type LIKE '%character%'
+        ) THEN
+          ALTER TABLE bookings ALTER COLUMN preferred_date TYPE DATE USING preferred_date::DATE;
+        END IF;
+      END $$;
     `);
 
     // 3. Contact Messages table

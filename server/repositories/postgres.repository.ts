@@ -34,11 +34,15 @@ function mapUserRow(row: any): User {
 function mapBookingRow(row: any): Booking {
   return {
     id: row.id,
+    userId: row.user_id || null,
     referenceCode: row.reference_code,
     patientName: row.patient_name,
     patientPhone: row.patient_phone,
     serviceTitle: row.service_title,
-    preferredDate: row.preferred_date,
+    preferredDate:
+      row.preferred_date instanceof Date
+        ? row.preferred_date.toISOString().slice(0, 10)
+        : String(row.preferred_date).slice(0, 10),
     area: row.area,
     status: row.status,
     createdAt: new Date(row.created_at),
@@ -132,11 +136,12 @@ export class PostgresBookingRepository implements IBookingRepository {
     const phone = normalizeBDPhone(data.patientPhone);
 
     const res = await pool.query(
-      `INSERT INTO bookings (id, reference_code, patient_name, patient_phone, service_title, preferred_date, area, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')
+      `INSERT INTO bookings (id, user_id, reference_code, patient_name, patient_phone, service_title, preferred_date, area, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING')
        RETURNING *;`,
       [
         id,
+        data.userId || null,
         data.referenceCode,
         data.patientName,
         phone,

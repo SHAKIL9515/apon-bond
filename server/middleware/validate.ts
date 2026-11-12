@@ -61,6 +61,7 @@ export const loginSchema = z
   });
 
 export const bookingSchema = z.object({
+  userId: z.string().nullable().optional(),
   patientName: z
     .string()
     .min(2, "Full name must be at least 2 characters"),
@@ -72,7 +73,7 @@ export const bookingSchema = z.object({
     .min(2, "Please select a valid care service"),
   preferredDate: z
     .string()
-    .min(4, "Preferred date is required"),
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Preferred date must be in YYYY-MM-DD format"),
   area: z
     .string()
     .min(2, "Please specify your area (e.g. Dhanmondi, Gulshan)"),
