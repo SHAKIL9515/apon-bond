@@ -192,6 +192,27 @@ export async function initializeDatabase(): Promise<boolean> {
       CREATE INDEX IF NOT EXISTS idx_activity_logs_action ON activity_logs(action);
     `);
 
+    // 6. Nurse Profiles table (Public Nurse Directory & Application System)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS nurse_profiles (
+        id VARCHAR(64) PRIMARY KEY,
+        user_id VARCHAR(64) NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        photo_url TEXT NOT NULL,
+        age INTEGER NOT NULL,
+        gender VARCHAR(20) NOT NULL,
+        education TEXT NOT NULL,
+        experience TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+        admin_notes TEXT,
+        reviewed_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_nurse_profiles_status ON nurse_profiles(status);
+      CREATE INDEX IF NOT EXISTS idx_nurse_profiles_user_id ON nurse_profiles(user_id);
+    `);
+
     console.log("PostgreSQL schema verified & initialized successfully.");
     return true;
   } catch (err: any) {

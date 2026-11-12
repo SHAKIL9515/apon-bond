@@ -6,7 +6,9 @@ import {
   activityLogRepository,
   bookingRepository,
   contactRepository,
+  nurseProfileRepository,
   userRepository,
+  type NurseApplicationStatus,
 } from "../repositories/index.js";
 
 export const adminRoutes = Router();
@@ -462,6 +464,105 @@ adminRoutes.get("/nurses", requireAnyPermission("nurses:read", "nurses:write", "
     });
   }
 });
+
+/**
+ * Nurse Applications Directory: GET /api/admin/nurse-applications
+ * Protected: requires nurses:read or nurses:write permission (or ADMIN)
+ */
+adminRoutes.get(
+  "/nurse-applications",
+  requireAnyPermission("nurses:read", "nurses:write"),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const statusQuery = typeof req.query.status === "string" ? req.query.status.toUpperCase() : undefined;
+      const validStatus = statusQuery === "PENDING" || statusQuery === "APPROVED" || statusQuery === "REJECTED"
+        ? (statusQuery as NurseApplicationStatus)
+        : undefined;
+
+      const applications = await nurseProfileRepository.listAllApplications(validStatus);
+      res.status(200).json({
+        success: true,
+        data: applications,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        message: err.message || "Failed to fetch nurse applications.",
+      });
+    }
+  },
+);
+
+/**
+ * Nurse Application Decision: PATCH /api/admin/nurse-applications/:id/status
+ * Protected: strictly requires nurses:write permission (or ADMIN)
+ */
+adminRoutes.patch(
+  "/nurse-applications/:id/status",
+  requireAnyPermission("nurses:write"),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      if (!id) {
+        res.status(400).json({ success: false, message: "Application ID is required." });
+        return;
+      }
+
+      const { status, adminNotes } = req.body || {};
+      if (status !== "APPROVED" && status !== "REJECTED") {
+        res.status(400).json({
+          success: false,
+          message: "Status must be either APPROVED or REJECTED.",
+        });
+        return;
+      }
+
+      const existing = await nurseProfileRepository.findById(id);
+      if (!existing) {
+        res.status(404).json({
+          success: false,
+          message: "Nurse application was not found.",
+        });
+        return;
+      }
+
+      const reviewerId = req.user?.id || null;
+      const cleanNotes = typeof adminNotes === "string" ? adminNotes.trim() : null;
+
+      const updated = await nurseProfileRepository.updateStatus(
+        id,
+        status,
+        reviewerId,
+        cleanNotes,
+      );
+
+      // Audit Log
+      await activityLogRepository.create({
+        actorId: reviewerId,
+        actorName: req.user?.phone || (req.user?.role === "ADMIN" ? "Administrator" : "Staff Reviewer"),
+        action: status === "APPROVED" ? "NURSE_APPLICATION_APPROVED" : "NURSE_APPLICATION_REJECTED",
+        targetType: "NURSE_APPLICATION",
+        targetId: id,
+        details: {
+          applicantUserId: existing.userId,
+          status,
+          adminNotes: cleanNotes,
+        },
+      }).catch(() => {});
+
+      res.status(200).json({
+        success: true,
+        message: `Nurse application has been ${status.toLowerCase()} successfully.`,
+        data: updated,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        message: err.message || "Failed to update nurse application status.",
+      });
+    }
+  },
+);
 
 /**
  * Operational Customer Inquiries: GET /api/admin/messages

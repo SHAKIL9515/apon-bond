@@ -45,6 +45,11 @@
   --hero-gradient: linear-gradient(110deg, #f0f9ff 0%, #f4fbff 50%, #edf8fe 100%);
   --card-gradient: linear-gradient(120deg, rgba(255, 255, 255, 0.25), rgba(224, 242, 254, 0.2));
   --page-gradient: radial-gradient(ellipse at 15% 48%, rgba(224, 242, 254, 0.32), transparent 55%);
+  --nurse-invite-bg: rgba(2, 132, 199, 0.04);
+  --nurse-invite-border: rgba(2, 132, 199, 0.22);
+  --nurse-invite-border-pulse: rgba(2, 132, 199, 0.42);
+  --nurse-invite-glow: 0 0 14px rgba(2, 132, 199, 0.12);
+  --nurse-invite-glow-pulse: 0 0 24px rgba(2, 132, 199, 0.28), 0 0 8px rgba(56, 189, 248, 0.20);
 }
 
 :root[data-theme="dark"] {
@@ -68,6 +73,11 @@
   --hero-gradient: linear-gradient(110deg, #102338 0%, #0f1d31 50%, #102a40 100%);
   --card-gradient: linear-gradient(120deg, rgba(15, 23, 42, 0.1), rgba(56, 189, 248, 0.035));
   --page-gradient: radial-gradient(ellipse at 15% 48%, rgba(56, 189, 248, 0.05), transparent 55%);
+  --nurse-invite-bg: rgba(56, 189, 248, 0.06);
+  --nurse-invite-border: rgba(56, 189, 248, 0.24);
+  --nurse-invite-border-pulse: rgba(56, 189, 248, 0.48);
+  --nurse-invite-glow: 0 0 14px rgba(56, 189, 248, 0.15);
+  --nurse-invite-glow-pulse: 0 0 26px rgba(56, 189, 248, 0.32), 0 0 10px rgba(56, 189, 248, 0.24);
 }
 
 @theme {
@@ -643,9 +653,28 @@ header {
   display: flex;
   align-items: center;
   gap: 11px;
-  border-top: 1px solid var(--border);
-  padding-top: 21px;
+  background: var(--nurse-invite-bg);
+  border: 1px solid var(--nurse-invite-border);
+  border-radius: 10px;
+  padding: 12px 14px;
   margin-top: 26px;
+  box-shadow: var(--nurse-invite-glow);
+  animation: nursePulse 3.5s ease-in-out infinite;
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+.nurse-invite:hover {
+  box-shadow: var(--nurse-invite-glow-pulse);
+  border-color: var(--nurse-invite-border-pulse);
+}
+@keyframes nursePulse {
+  0%, 100% {
+    box-shadow: var(--nurse-invite-glow);
+    border-color: var(--nurse-invite-border);
+  }
+  50% {
+    box-shadow: var(--nurse-invite-glow-pulse);
+    border-color: var(--nurse-invite-border-pulse);
+  }
 }
 .nurse-icon {
   display: grid;
@@ -2139,5 +2168,9 @@ html[lang="bn"] .nurse-invite {
   *::before,
   *::after {
     transition: none !important;
+    animation: none !important;
+  }
+  .nurse-invite {
+    animation: none !important;
   }
 }

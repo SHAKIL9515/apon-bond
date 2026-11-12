@@ -144,3 +144,206 @@ export interface IContactRepository {
   create(data: Omit<ContactMessage, "id" | "createdAt">): Promise<ContactMessage>;
   listAll(): Promise<ContactMessage[]>;
 }
+
+export type NurseApplicationStatus = "PENDING" | "APPROVED" | "REJECTED";
+
+export type NurseDocumentCategory =
+  | "PROFILE_PHOTO"
+  | "NID_FRONT"
+  | "NID_BACK"
+  | "EDUCATIONAL_CERTIFICATE"
+  | "NURSING_REGISTRATION"
+  | "TRAINING_CERTIFICATE"
+  | "EXPERIENCE_CERTIFICATE"
+  | "OTHER_DOCUMENT";
+
+export interface AddressInfo {
+  houseRoad: string;
+  villageArea: string;
+  postOffice: string;
+  postCode: string;
+  district: string;
+  division: string;
+}
+
+export interface EmergencyContact {
+  contactPersonName: string;
+  relationship: string;
+  primaryEmergencyPhone: string;
+  secondaryEmergencyPhone?: string;
+}
+
+export interface NurseEducation {
+  id: string;
+  nurseProfileId: string;
+  degreeName: string;
+  instituteName: string;
+  passingYear: number;
+  resultGrade?: string;
+  isHighest?: boolean;
+  createdAt: Date;
+}
+
+export interface NurseExperience {
+  id: string;
+  nurseProfileId: string;
+  organizationName: string;
+  department?: string;
+  designation: string;
+  startDate: string;
+  endDate?: string;
+  isCurrent?: boolean;
+  responsibilities?: string;
+  createdAt: Date;
+}
+
+export interface NurseDocument {
+  id: string;
+  nurseProfileId: string;
+  documentCategory: NurseDocumentCategory | string;
+  storageKey: string;
+  originalFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  createdAt: Date;
+}
+
+export interface SocialLinks {
+  facebook?: string;
+  linkedin?: string;
+  instagram?: string;
+  website?: string;
+  other?: string;
+}
+
+export interface ReferenceInfo {
+  name: string;
+  designation: string;
+  organization: string;
+  phone: string;
+}
+
+/**
+ * Calculates dynamic age from Date of Birth.
+ * Single source of truth for age calculations.
+ */
+export function calculateAgeFromDob(dob: string | Date | undefined | null): number {
+  if (!dob) return 0;
+  const birthDate = typeof dob === "string" ? new Date(dob) : dob;
+  if (isNaN(birthDate.getTime())) return 0;
+
+  const today = new Date();
+  let age = today.getFullYear() - birthDate.getFullYear();
+  const monthDiff = today.getMonth() - birthDate.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) {
+    age--;
+  }
+  return age >= 0 ? age : 0;
+}
+
+export interface NurseProfile {
+  id: string;
+  userId: string;
+  photoUrl: string;
+  age: number;
+  gender: string;
+  education: string;
+  experience: string;
+  status: NurseApplicationStatus;
+  adminNotes?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  // Step 6 Expanded Profile Attributes
+  fatherName?: string;
+  motherName?: string;
+  dateOfBirth?: string;
+  bloodGroup?: string;
+  nationality?: string;
+  secondaryPhone?: string;
+  presentAddress?: AddressInfo;
+  permanentAddress?: AddressInfo;
+  isPermanentSameAsPresent?: boolean;
+  emergencyContact?: EmergencyContact;
+  bnmcRegistrationNumber?: string;
+  bnmcRegistrationCategory?: string;
+  licenseExpiryDate?: string;
+  clinicalSkills?: string[];
+  specializedTrainings?: string[];
+  referencesInfo?: ReferenceInfo[];
+  socialLinks?: SocialLinks;
+  declarationConfirmed?: boolean;
+  declarationDate?: Date;
+  submissionStep?: number;
+  educations?: NurseEducation[];
+  experiences?: NurseExperience[];
+  documents?: NurseDocument[];
+}
+
+export interface PublicNurseCard {
+  id: string;
+  fullName: string;
+  photoUrl: string;
+  age: number;
+  gender: string;
+  education: string;
+  experience: string;
+}
+
+export interface NurseApplicationDetail extends NurseProfile {
+  fullName: string;
+  phone: string;
+  email?: string;
+  userCreatedAt: Date;
+  userIsActive: boolean;
+}
+
+export interface CreateNurseProfileDTO {
+  userId: string;
+  photoUrl: string;
+  age?: number;
+  dateOfBirth?: string;
+  gender: string;
+  education: string;
+  experience: string;
+  fatherName?: string;
+  motherName?: string;
+  bloodGroup?: string;
+  nationality?: string;
+  secondaryPhone?: string;
+  presentAddress?: AddressInfo;
+  permanentAddress?: AddressInfo;
+  isPermanentSameAsPresent?: boolean;
+  emergencyContact?: EmergencyContact;
+  bnmcRegistrationNumber?: string;
+  bnmcRegistrationCategory?: string;
+  licenseExpiryDate?: string;
+  clinicalSkills?: string[];
+  specializedTrainings?: string[];
+  referencesInfo?: ReferenceInfo[];
+  socialLinks?: SocialLinks;
+  declarationConfirmed?: boolean;
+  submissionStep?: number;
+  educations?: Array<Omit<NurseEducation, "id" | "nurseProfileId" | "createdAt">>;
+  experiences?: Array<Omit<NurseExperience, "id" | "nurseProfileId" | "createdAt">>;
+}
+
+export interface INurseProfileRepository {
+  createOrUpdate(data: CreateNurseProfileDTO): Promise<NurseProfile>;
+  findByUserId(userId: string): Promise<NurseProfile | null>;
+  findById(id: string): Promise<NurseProfile | null>;
+  listApproved(): Promise<PublicNurseCard[]>;
+  listAllApplications(statusFilter?: NurseApplicationStatus): Promise<NurseApplicationDetail[]>;
+  updateStatus(
+    id: string,
+    status: NurseApplicationStatus,
+    reviewedBy?: string | null,
+    adminNotes?: string | null,
+  ): Promise<NurseProfile | null>;
+  // Document attachments
+  saveDocument(data: Omit<NurseDocument, "id" | "createdAt">): Promise<NurseDocument>;
+  findDocumentById(id: string): Promise<NurseDocument | null>;
+  listDocuments(nurseProfileId: string): Promise<NurseDocument[]>;
+  deleteDocument(id: string): Promise<boolean>;
+}

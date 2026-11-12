@@ -4,16 +4,26 @@ import type {
   ActivityLog,
   Booking,
   ContactMessage,
+  CreateNurseProfileDTO,
   IActivityLogRepository,
   IBookingRepository,
   IContactRepository,
+  INurseProfileRepository,
   IPermissionRepository,
   IServiceRepository,
   IUserRepository,
+  NurseApplicationDetail,
+  NurseApplicationStatus,
+  NurseDocument,
+  NurseEducation,
+  NurseExperience,
+  NurseProfile,
   Permission,
+  PublicNurseCard,
   Role,
   User,
 } from "./types.js";
+import { calculateAgeFromDob } from "./types.js";
 
 /**
  * ============================================================================
@@ -310,6 +320,262 @@ export class InMemoryActivityLogRepository implements IActivityLogRepository {
   }
 }
 
+class InMemoryNurseProfileRepository implements INurseProfileRepository {
+  private profiles: NurseProfile[] = [];
+  private educations: NurseEducation[] = [];
+  private experiences: NurseExperience[] = [];
+  private documents: NurseDocument[] = [];
+
+  private enrichProfile(profile: NurseProfile): NurseProfile {
+    const profileEducations = this.educations.filter((e) => e.nurseProfileId === profile.id);
+    const profileExperiences = this.experiences.filter((e) => e.nurseProfileId === profile.id);
+    const profileDocuments = this.documents.filter((d) => d.nurseProfileId === profile.id);
+
+    return {
+      ...profile,
+      educations: profileEducations,
+      experiences: profileExperiences,
+      documents: profileDocuments,
+    };
+  }
+
+  async createOrUpdate(data: CreateNurseProfileDTO): Promise<NurseProfile> {
+    const existingIndex = this.profiles.findIndex((p) => p.userId === data.userId);
+    const now = new Date();
+
+    const computedAge = data.dateOfBirth
+      ? calculateAgeFromDob(data.dateOfBirth)
+      : data.age !== undefined
+      ? data.age
+      : 25;
+
+    let profileId: string;
+
+    if (existingIndex >= 0) {
+      const existing = this.profiles[existingIndex];
+      profileId = existing.id;
+      const updated: NurseProfile = {
+        ...existing,
+        photoUrl: data.photoUrl,
+        age: computedAge,
+        gender: data.gender,
+        education: data.education,
+        experience: data.experience,
+        status: "PENDING",
+        reviewedBy: null,
+        reviewedAt: null,
+        updatedAt: now,
+        fatherName: data.fatherName ?? existing.fatherName,
+        motherName: data.motherName ?? existing.motherName,
+        dateOfBirth: data.dateOfBirth ?? existing.dateOfBirth,
+        bloodGroup: data.bloodGroup ?? existing.bloodGroup,
+        nationality: data.nationality ?? existing.nationality ?? "Bangladeshi",
+        secondaryPhone: data.secondaryPhone ?? existing.secondaryPhone,
+        presentAddress: data.presentAddress ?? existing.presentAddress,
+        permanentAddress: data.permanentAddress ?? existing.permanentAddress,
+        isPermanentSameAsPresent: data.isPermanentSameAsPresent ?? existing.isPermanentSameAsPresent,
+        emergencyContact: data.emergencyContact ?? existing.emergencyContact,
+        bnmcRegistrationNumber: data.bnmcRegistrationNumber ?? existing.bnmcRegistrationNumber,
+        bnmcRegistrationCategory: data.bnmcRegistrationCategory ?? existing.bnmcRegistrationCategory,
+        licenseExpiryDate: data.licenseExpiryDate ?? existing.licenseExpiryDate,
+        clinicalSkills: data.clinicalSkills ?? existing.clinicalSkills,
+        specializedTrainings: data.specializedTrainings ?? existing.specializedTrainings,
+        referencesInfo: data.referencesInfo ?? existing.referencesInfo,
+        socialLinks: data.socialLinks ?? existing.socialLinks,
+        declarationConfirmed: data.declarationConfirmed ?? existing.declarationConfirmed,
+        declarationDate: data.declarationConfirmed ? now : existing.declarationDate,
+        submissionStep: data.submissionStep ?? existing.submissionStep ?? 1,
+      };
+      this.profiles[existingIndex] = updated;
+    } else {
+      profileId = `np_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const profile: NurseProfile = {
+        id: profileId,
+        userId: data.userId,
+        photoUrl: data.photoUrl,
+        age: computedAge,
+        gender: data.gender,
+        education: data.education,
+        experience: data.experience,
+        status: "PENDING",
+        adminNotes: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        fatherName: data.fatherName,
+        motherName: data.motherName,
+        dateOfBirth: data.dateOfBirth,
+        bloodGroup: data.bloodGroup,
+        nationality: data.nationality || "Bangladeshi",
+        secondaryPhone: data.secondaryPhone,
+        presentAddress: data.presentAddress,
+        permanentAddress: data.permanentAddress,
+        isPermanentSameAsPresent: data.isPermanentSameAsPresent,
+        emergencyContact: data.emergencyContact,
+        bnmcRegistrationNumber: data.bnmcRegistrationNumber,
+        bnmcRegistrationCategory: data.bnmcRegistrationCategory,
+        licenseExpiryDate: data.licenseExpiryDate,
+        clinicalSkills: data.clinicalSkills,
+        specializedTrainings: data.specializedTrainings,
+        referencesInfo: data.referencesInfo,
+        socialLinks: data.socialLinks,
+        declarationConfirmed: data.declarationConfirmed,
+        declarationDate: data.declarationConfirmed ? now : undefined,
+        submissionStep: data.submissionStep || 1,
+      };
+      this.profiles.push(profile);
+    }
+
+    // Replace child educations if provided
+    if (data.educations && Array.isArray(data.educations)) {
+      this.educations = this.educations.filter((e) => e.nurseProfileId !== profileId);
+      for (const edu of data.educations) {
+        this.educations.push({
+          id: `nedu_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          nurseProfileId: profileId,
+          degreeName: edu.degreeName,
+          instituteName: edu.instituteName,
+          passingYear: edu.passingYear,
+          resultGrade: edu.resultGrade,
+          isHighest: edu.isHighest,
+          createdAt: now,
+        });
+      }
+    }
+
+    // Replace child experiences if provided
+    if (data.experiences && Array.isArray(data.experiences)) {
+      this.experiences = this.experiences.filter((e) => e.nurseProfileId !== profileId);
+      for (const exp of data.experiences) {
+        this.experiences.push({
+          id: `nexp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          nurseProfileId: profileId,
+          organizationName: exp.organizationName,
+          department: exp.department,
+          designation: exp.designation,
+          startDate: exp.startDate,
+          endDate: exp.endDate,
+          isCurrent: exp.isCurrent,
+          responsibilities: exp.responsibilities,
+          createdAt: now,
+        });
+      }
+    }
+
+    const saved = this.profiles.find((p) => p.id === profileId)!;
+    return this.enrichProfile(saved);
+  }
+
+  async findByUserId(userId: string): Promise<NurseProfile | null> {
+    const profile = this.profiles.find((p) => p.userId === userId);
+    return profile ? this.enrichProfile(profile) : null;
+  }
+
+  async findById(id: string): Promise<NurseProfile | null> {
+    const profile = this.profiles.find((p) => p.id === id);
+    return profile ? this.enrichProfile(profile) : null;
+  }
+
+  async listApproved(): Promise<PublicNurseCard[]> {
+    const users = await inMemoryUserRepository.listByRole("NURSE");
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    return this.profiles
+      .filter((p) => {
+        const user = userMap.get(p.userId);
+        return p.status === "APPROVED" && user && user.isActive !== false;
+      })
+      .map((p) => {
+        const user = userMap.get(p.userId)!;
+        return {
+          id: p.id,
+          fullName: user.fullName,
+          photoUrl: p.photoUrl,
+          age: p.dateOfBirth ? calculateAgeFromDob(p.dateOfBirth) : p.age,
+          gender: p.gender,
+          education: p.education,
+          experience: p.experience,
+        };
+      });
+  }
+
+  async listAllApplications(statusFilter?: NurseApplicationStatus): Promise<NurseApplicationDetail[]> {
+    const users = await inMemoryUserRepository.listByRole("NURSE");
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    let filtered = this.profiles;
+    if (statusFilter) {
+      filtered = filtered.filter((p) => p.status === statusFilter);
+    }
+
+    return filtered.map((p) => {
+      const user = userMap.get(p.userId);
+      const enriched = this.enrichProfile(p);
+      return {
+        ...enriched,
+        fullName: user?.fullName || "Nurse",
+        phone: user?.phone || "",
+        email: user?.email,
+        userCreatedAt: user?.createdAt || new Date(),
+        userIsActive: user?.isActive !== false,
+      };
+    });
+  }
+
+  async updateStatus(
+    id: string,
+    status: NurseApplicationStatus,
+    reviewedBy?: string | null,
+    adminNotes?: string | null,
+  ): Promise<NurseProfile | null> {
+    const index = this.profiles.findIndex((p) => p.id === id);
+    if (index === -1) return null;
+
+    const existing = this.profiles[index];
+    const updated: NurseProfile = {
+      ...existing,
+      status,
+      reviewedBy: reviewedBy || null,
+      reviewedAt: new Date(),
+      adminNotes: adminNotes !== undefined ? adminNotes : existing.adminNotes,
+      updatedAt: new Date(),
+    };
+    this.profiles[index] = updated;
+    return this.enrichProfile(updated);
+  }
+
+  // Document attachments
+  async saveDocument(data: Omit<NurseDocument, "id" | "createdAt">): Promise<NurseDocument> {
+    const doc: NurseDocument = {
+      id: `ndoc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      nurseProfileId: data.nurseProfileId,
+      documentCategory: data.documentCategory,
+      storageKey: data.storageKey,
+      originalFilename: data.originalFilename,
+      mimeType: data.mimeType,
+      fileSizeBytes: data.fileSizeBytes,
+      createdAt: new Date(),
+    };
+    this.documents.push(doc);
+    return doc;
+  }
+
+  async findDocumentById(id: string): Promise<NurseDocument | null> {
+    return this.documents.find((d) => d.id === id) || null;
+  }
+
+  async listDocuments(nurseProfileId: string): Promise<NurseDocument[]> {
+    return this.documents.filter((d) => d.nurseProfileId === nurseProfileId);
+  }
+
+  async deleteDocument(id: string): Promise<boolean> {
+    const initialLen = this.documents.length;
+    this.documents = this.documents.filter((d) => d.id !== id);
+    return this.documents.length < initialLen;
+  }
+}
+
 // Singletons for the in-memory runtime
 export const serviceRepository = new InMemoryServiceRepository();
 export const bookingRepository = new InMemoryBookingRepository();
@@ -317,6 +583,7 @@ export const userRepository = new InMemoryUserRepository();
 export const permissionRepository = new InMemoryPermissionRepository();
 export const contactRepository = new InMemoryContactRepository();
 export const activityLogRepository = new InMemoryActivityLogRepository();
+export const nurseProfileRepository = new InMemoryNurseProfileRepository();
 
 export const inMemoryServiceRepository = serviceRepository;
 export const inMemoryBookingRepository = bookingRepository;
@@ -324,3 +591,4 @@ export const inMemoryUserRepository = userRepository;
 export const inMemoryPermissionRepository = permissionRepository;
 export const inMemoryContactRepository = contactRepository;
 export const inMemoryActivityLogRepository = activityLogRepository;
+export const inMemoryNurseProfileRepository = nurseProfileRepository;

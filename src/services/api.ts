@@ -102,4 +102,6 @@ export const api = {
     }),
   delete: <T = any>(endpoint: string, options?: RequestInit) =>
     request<T>(endpoint, { ...options, method: "DELETE" }),
+  postForm: <T = any>(endpoint: string, formData: FormData, options?: RequestInit) =>
+    request<T>(endpoint, { ...options, method: "POST", body: formData }),
 };

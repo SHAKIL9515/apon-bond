@@ -3,6 +3,7 @@ import {
   inMemoryActivityLogRepository,
   inMemoryBookingRepository,
   inMemoryContactRepository,
+  inMemoryNurseProfileRepository,
   inMemoryPermissionRepository,
   inMemoryUserRepository,
   serviceRepository,
@@ -11,6 +12,7 @@ import {
   postgresActivityLogRepository,
   postgresBookingRepository,
   postgresContactRepository,
+  postgresNurseProfileRepository,
   postgresPermissionRepository,
   postgresUserRepository,
 } from "./postgres.repository.js";
@@ -18,6 +20,7 @@ import type {
   IActivityLogRepository,
   IBookingRepository,
   IContactRepository,
+  INurseProfileRepository,
   IPermissionRepository,
   IServiceRepository,
   IUserRepository,
@@ -160,6 +163,49 @@ export const activityLogRepository: IActivityLogRepository = {
     isDatabaseConfigured()
       ? postgresActivityLogRepository.listAll(limit)
       : inMemoryActivityLogRepository.listAll(limit),
+};
+
+export const nurseProfileRepository: INurseProfileRepository = {
+  createOrUpdate: (data) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.createOrUpdate(data)
+      : inMemoryNurseProfileRepository.createOrUpdate(data),
+  findByUserId: (userId) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.findByUserId(userId)
+      : inMemoryNurseProfileRepository.findByUserId(userId),
+  findById: (id) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.findById(id)
+      : inMemoryNurseProfileRepository.findById(id),
+  listApproved: () =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.listApproved()
+      : inMemoryNurseProfileRepository.listApproved(),
+  listAllApplications: (statusFilter) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.listAllApplications(statusFilter)
+      : inMemoryNurseProfileRepository.listAllApplications(statusFilter),
+  updateStatus: (id, status, reviewedBy, adminNotes) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.updateStatus(id, status, reviewedBy, adminNotes)
+      : inMemoryNurseProfileRepository.updateStatus(id, status, reviewedBy, adminNotes),
+  saveDocument: (data) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.saveDocument(data)
+      : inMemoryNurseProfileRepository.saveDocument(data),
+  findDocumentById: (id) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.findDocumentById(id)
+      : inMemoryNurseProfileRepository.findDocumentById(id),
+  listDocuments: (nurseProfileId) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.listDocuments(nurseProfileId)
+      : inMemoryNurseProfileRepository.listDocuments(nurseProfileId),
+  deleteDocument: (id) =>
+    isDatabaseConfigured()
+      ? postgresNurseProfileRepository.deleteDocument(id)
+      : inMemoryNurseProfileRepository.deleteDocument(id),
 };
 
 export { serviceRepository };

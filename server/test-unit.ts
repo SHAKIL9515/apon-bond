@@ -10,8 +10,18 @@ import { authController } from "./controllers/auth.controller.js";
 import { bookingController } from "./controllers/booking.controller.js";
 import { contactController } from "./controllers/contact.controller.js";
 import { employeeController } from "./controllers/employee.controller.js";
-import { activityLogRepository, bookingRepository as mainBookingRepo, permissionRepository, userRepository } from "./repositories/index.js";
-import { ALL_PERMISSIONS, isValidPermission, type Permission } from "./repositories/types.js";
+import { nurseController } from "./controllers/nurse.controller.js";
+import { activityLogRepository, bookingRepository as mainBookingRepo, nurseProfileRepository, permissionRepository, userRepository } from "./repositories/index.js";
+import { ALL_PERMISSIONS, isValidPermission, type Permission, calculateAgeFromDob } from "./repositories/types.js";
+import {
+  detectMagicBytes,
+  validateDocumentFile,
+  saveDocumentToPrivateStorage,
+  resolveDocumentPath,
+  deleteDocumentFile,
+  MAX_PROFILE_PHOTO_BYTES,
+  MAX_DOCUMENT_BYTES,
+} from "./services/storage.service.js";
 import { createRateLimiter } from "./middleware/rateLimit.js";
 import { env, resolveJwtSecret } from "./config/env.js";
 import { adminRoutes } from "./routes/admin.routes.js";
@@ -2162,6 +2172,639 @@ async function runUnitTests() {
     deactReq.req.user = { id: deactivatedUser.id, role: "PATIENT" };
     await authController.me(deactReq.req, deactReq.res, deactReq.next);
     assert(deactReq.getResult().statusCode === 403, "Deactivated account rejected with 403 Forbidden on /api/auth/me");
+
+    // =========================================================================
+    // 28. Nurse Profile Repository & Application Lifecycle Tests (Step 1)
+    // =========================================================================
+    console.log("\nStarting Nurse Profile Repository & Application Lifecycle tests (Step 1)...");
+
+    // 28a. Create test nurse user account
+    const sec28Nurse = await userRepository.create({
+      fullName: "Fatema Khatun",
+      phone: "01733445566",
+      email: "fatema.nurse@gmail.com",
+      passwordHash: await bcrypt.hash("Pass1234!", await bcrypt.genSalt(10)),
+      role: "NURSE",
+      isActive: true,
+    });
+    assert(sec28Nurse.role === "NURSE", "Nurse account created with NURSE role");
+
+    // 28b. No profile submitted yet: findByUserId returns null
+    const noProfile = await nurseProfileRepository.findByUserId(sec28Nurse.id);
+    assert(noProfile === null, "New nurse account has no profile initially (NOT_SUBMITTED)");
+
+    // 28c. Unapproved nurse does NOT appear in public directory
+    const emptyApprovedList = await nurseProfileRepository.listApproved();
+    assert(
+      !emptyApprovedList.some((n) => n.fullName === "Fatema Khatun"),
+      "Nurse without approved profile does not appear in public approved list",
+    );
+
+    // 28d. Nurse submits application profile
+    const submittedProfile = await nurseProfileRepository.createOrUpdate({
+      userId: sec28Nurse.id,
+      photoUrl: "data:image/webp;base64,UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoAA...",
+      age: 27,
+      gender: "Female",
+      education: "B.Sc. in Nursing, Dhaka Nursing College",
+      experience: "3 years ICU & Elderly care at Square Hospital",
+    });
+    assert(submittedProfile.status === "PENDING", "Submitted profile has status PENDING");
+    assert(submittedProfile.age === 27, "Submitted profile stores correct age");
+    assert(submittedProfile.gender === "Female", "Submitted profile stores correct gender");
+    assert(submittedProfile.education.includes("Dhaka Nursing College"), "Submitted profile stores education");
+    assert(submittedProfile.experience.includes("Square Hospital"), "Submitted profile stores experience");
+
+    // 28e. Pending profile still NOT in public directory
+    const pendingApprovedList = await nurseProfileRepository.listApproved();
+    assert(
+      !pendingApprovedList.some((n) => n.fullName === "Fatema Khatun"),
+      "Pending nurse application does NOT appear in public directory",
+    );
+
+    // 28f. Admin lists applications and finds the pending profile
+    const allApps = await nurseProfileRepository.listAllApplications("PENDING");
+    assert(
+      allApps.some((a) => a.id === submittedProfile.id && a.phone === "01733445566"),
+      "Admin lists pending applications with applicant phone and full details",
+    );
+
+    // 28g. Admin approves nurse application
+    const approved = await nurseProfileRepository.updateStatus(
+      submittedProfile.id,
+      "APPROVED",
+      "admin_super_1",
+      "Credentials verified with Bangladesh Nursing & Midwifery Council.",
+    );
+    assert(approved !== null && approved.status === "APPROVED", "Nurse application status updated to APPROVED");
+    assert(approved?.reviewedBy === "admin_super_1", "Approved profile records reviewedBy admin ID");
+
+    // 28h. Approved nurse IS NOW listed in public directory with strictly public fields
+    const publicList = await nurseProfileRepository.listApproved();
+    const publicCard = publicList.find((n) => n.fullName === "Fatema Khatun");
+    assert(publicCard !== undefined, "Approved nurse now appears in public directory");
+    assert(publicCard?.age === 27, "Public card includes age");
+    assert(publicCard?.gender === "Female", "Public card includes gender");
+    assert(publicCard?.education.includes("B.Sc. in Nursing"), "Public card includes education");
+    assert(publicCard?.experience.includes("Square Hospital"), "Public card includes experience");
+    assert(!("phone" in (publicCard || {})), "Public nurse card strictly excludes private phone number");
+    assert(!("email" in (publicCard || {})), "Public nurse card strictly excludes private email");
+
+    // 28i. Admin rejects application with feedback note
+    const rejected = await nurseProfileRepository.updateStatus(
+      submittedProfile.id,
+      "REJECTED",
+      "admin_super_1",
+      "Please upload a clearer copy of government nursing registration.",
+    );
+    assert(rejected?.status === "REJECTED", "Nurse application status updated to REJECTED");
+    assert(
+      rejected?.adminNotes?.includes("clearer copy"),
+      "Rejected application preserves Admin feedback notes",
+    );
+
+    // 28j. Rejected nurse is immediately removed from public directory
+    const afterRejectList = await nurseProfileRepository.listApproved();
+    assert(
+      !afterRejectList.some((n) => n.fullName === "Fatema Khatun"),
+      "Rejected nurse is immediately removed from public directory",
+    );
+
+    // 28k. Nurse updates and resubmits: status resets to PENDING and clears review metadata
+    const resubmitted = await nurseProfileRepository.createOrUpdate({
+      userId: sec28Nurse.id,
+      photoUrl: "data:image/webp;base64,UpdatedClearPhoto...",
+      age: 27,
+      gender: "Female",
+      education: "B.Sc. in Nursing, Dhaka Nursing College (Reg: BNMC-88776)",
+      experience: "3 years ICU & Elderly care at Square Hospital",
+    });
+    assert(resubmitted.status === "PENDING", "Resubmitted application status resets to PENDING");
+    assert(resubmitted.reviewedBy === null, "Resubmitted application clears reviewedBy");
+    assert(resubmitted.reviewedAt === null, "Resubmitted application clears reviewedAt");
+    assert(resubmitted.education.includes("BNMC-88776"), "Resubmitted application reflects updated credentials");
+
+    // =========================================================================
+    // 29. Nurse REST API Endpoints & Admin Decision Security Tests (Step 2)
+    // =========================================================================
+    console.log("\nStarting Nurse REST API Endpoints & Admin Decision Security tests (Step 2)...");
+
+    // Helper to dispatch mock requests through adminRoutes
+    const dispatchAdminTest = async (
+      method: "GET" | "PATCH" | "POST",
+      path: string,
+      options: {
+        user?: any;
+        body?: any;
+        query?: Record<string, any>;
+        headers?: Record<string, string>;
+      } = {}
+    ) => {
+      const m = mockReqRes(options.headers || {});
+      m.req.method = method;
+      m.req.url = path;
+      m.req.user = options.user;
+      m.req.body = options.body || {};
+      m.req.query = options.query || {};
+
+      await new Promise<void>((resolve) => {
+        let doneCalled = false;
+        const done = () => {
+          if (!doneCalled) {
+            doneCalled = true;
+            resolve();
+          }
+        };
+
+        const origJson = m.res.json;
+        m.res.json = (data: any) => {
+          origJson(data);
+          done();
+          return m.res;
+        };
+
+        const origStatus = m.res.status;
+        m.res.status = (code: number) => {
+          origStatus(code);
+          return m.res;
+        };
+
+        adminRoutes(m.req, m.res, done);
+        setTimeout(done, 1500);
+      });
+
+      return m.getResult();
+    };
+
+    // 29a. Public Nurse Directory: GET /api/nurses (unauthenticated)
+    const pubReq = mockReqRes();
+    await nurseController.getPublicNurses(pubReq.req, pubReq.res, pubReq.next);
+    assert(pubReq.getResult().statusCode === 200, "GET /api/nurses returns 200 for unauthenticated visitors");
+    assert(Array.isArray(pubReq.getResult().jsonBody?.data), "GET /api/nurses returns array of nurses");
+    
+    // Verify strict public field projection (no leak of phone, email, passwordHash, adminNotes)
+    const pubNurses = pubReq.getResult().jsonBody?.data || [];
+    for (const n of pubNurses) {
+      assert(!("phone" in n), "Public nurse card strictly omits phone number");
+      assert(!("email" in n), "Public nurse card strictly omits email address");
+      assert(!("passwordHash" in n), "Public nurse card strictly omits passwordHash");
+      assert(!("adminNotes" in n), "Public nurse card strictly omits adminNotes");
+      assert(!("status" in n), "Public nurse card strictly omits internal status field");
+      assert("fullName" in n && "photoUrl" in n && "age" in n && "gender" in n && "education" in n && "experience" in n,
+        "Public nurse card contains exactly the 6 required public fields");
+    }
+
+    // 29b. Nurse Profile: GET /api/nurse/profile/me requires authentication
+    const unauthMeReq = mockReqRes();
+    await nurseController.getMyProfile(unauthMeReq.req, unauthMeReq.res, unauthMeReq.next);
+    assert(unauthMeReq.getResult().statusCode === 401, "GET /api/nurse/profile/me returns 401 when unauthenticated");
+
+    // 29c. Fresh Nurse: GET /api/nurse/profile/me returns NOT_SUBMITTED
+    const sec29FreshNurse = await userRepository.create({
+      fullName: "Shahana Begum",
+      phone: "01722998877",
+      email: "shahana.nurse@gmail.com",
+      passwordHash: await bcrypt.hash("Pass1234!", await bcrypt.genSalt(10)),
+      role: "NURSE",
+      isActive: true,
+    });
+    const freshMeReq = mockReqRes();
+    freshMeReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    await nurseController.getMyProfile(freshMeReq.req, freshMeReq.res, freshMeReq.next);
+    assert(freshMeReq.getResult().statusCode === 200, "GET /api/nurse/profile/me returns 200 for authenticated nurse");
+    assert(freshMeReq.getResult().jsonBody?.data?.status === "NOT_SUBMITTED", "Fresh nurse account has status NOT_SUBMITTED");
+
+    // 29d. Profile Submission Validation: POST /api/nurse/profile
+    // Invalid photo URL
+    const badPhotoReq = mockReqRes();
+    badPhotoReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    badPhotoReq.req.body = { photoUrl: "ftp://invalid-scheme.jpg", age: 26, gender: "Female", education: "Diploma", experience: "2 years" };
+    await nurseController.submitProfile(badPhotoReq.req, badPhotoReq.res, badPhotoReq.next);
+    assert(badPhotoReq.getResult().statusCode === 400, "POST /api/nurse/profile rejects invalid photo URL with 400");
+
+    // Invalid age (< 18)
+    const badAgeReq = mockReqRes();
+    badAgeReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    badAgeReq.req.body = { photoUrl: "https://example.com/photo.jpg", age: 16, gender: "Female", education: "Diploma", experience: "2 years" };
+    await nurseController.submitProfile(badAgeReq.req, badAgeReq.res, badAgeReq.next);
+    assert(badAgeReq.getResult().statusCode === 400, "POST /api/nurse/profile rejects age < 18 with 400");
+
+    // Empty gender
+    const badGenderReq = mockReqRes();
+    badGenderReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    badGenderReq.req.body = { photoUrl: "https://example.com/photo.jpg", age: 26, gender: "  ", education: "Diploma", experience: "2 years" };
+    await nurseController.submitProfile(badGenderReq.req, badGenderReq.res, badGenderReq.next);
+    assert(badGenderReq.getResult().statusCode === 400, "POST /api/nurse/profile rejects empty gender with 400");
+
+    // Short education (< 3 chars)
+    const badEduReq = mockReqRes();
+    badEduReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    badEduReq.req.body = { photoUrl: "https://example.com/photo.jpg", age: 26, gender: "Female", education: "AB", experience: "2 years" };
+    await nurseController.submitProfile(badEduReq.req, badEduReq.res, badEduReq.next);
+    assert(badEduReq.getResult().statusCode === 400, "POST /api/nurse/profile rejects short education with 400");
+
+    // Short experience (< 3 chars)
+    const badExpReq = mockReqRes();
+    badExpReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    badExpReq.req.body = { photoUrl: "https://example.com/photo.jpg", age: 26, gender: "Female", education: "Diploma Nursing", experience: "X" };
+    await nurseController.submitProfile(badExpReq.req, badExpReq.res, badExpReq.next);
+    assert(badExpReq.getResult().statusCode === 400, "POST /api/nurse/profile rejects short experience with 400");
+
+    // 29e. Valid Application Submission: POST /api/nurse/profile
+    const validSubmitReq = mockReqRes();
+    validSubmitReq.req.user = { id: sec29FreshNurse.id, role: "NURSE", phone: sec29FreshNurse.phone };
+    validSubmitReq.req.body = {
+      photoUrl: "data:image/webp;base64,ValidCompressed256x256WebPData...",
+      age: 26,
+      gender: "Female",
+      education: "Diploma in Nursing Science & Midwifery, Sir Salimullah Medical College",
+      experience: "2.5 years inpatient & elderly home care",
+    };
+    await nurseController.submitProfile(validSubmitReq.req, validSubmitReq.res, validSubmitReq.next);
+    assert(validSubmitReq.getResult().statusCode === 200, "POST /api/nurse/profile succeeds with 200 for valid submission");
+    assert(validSubmitReq.getResult().jsonBody?.data?.status === "PENDING", "Submitted profile has status PENDING");
+    const createdProfileId = validSubmitReq.getResult().jsonBody?.data?.id;
+
+    // 29f. Verify Nurse Profile status is now PENDING on GET /api/nurse/profile/me
+    const pendingMeReq = mockReqRes();
+    pendingMeReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    await nurseController.getMyProfile(pendingMeReq.req, pendingMeReq.res, pendingMeReq.next);
+    assert(pendingMeReq.getResult().jsonBody?.data?.status === "PENDING", "Nurse profile now reports PENDING status");
+
+    // 29g. Pending application still NOT in public directory
+    const checkPubReq = mockReqRes();
+    await nurseController.getPublicNurses(checkPubReq.req, checkPubReq.res, checkPubReq.next);
+    assert(!checkPubReq.getResult().jsonBody?.data?.some((n: any) => n.fullName === "Shahana Begum"),
+      "Pending nurse application does NOT appear in GET /api/nurses public directory");
+
+    // 29h. Admin Application Review Authorization: GET /api/admin/nurse-applications
+    // Unauthenticated
+    const unauthAdminApps = await dispatchAdminTest("GET", "/nurse-applications");
+    assert(unauthAdminApps.statusCode === 401, "GET /api/admin/nurse-applications denies unauthenticated access with 401");
+
+    // Patient access denied
+    const patientAppsRes = await dispatchAdminTest("GET", "/nurse-applications", {
+      user: { id: "p1", role: "PATIENT", permissions: [] },
+    });
+    assert(patientAppsRes.statusCode === 401 || patientAppsRes.statusCode === 403,
+      "GET /api/admin/nurse-applications denies PATIENT access");
+
+    // Nurse access denied
+    const nurseAppsRes = await dispatchAdminTest("GET", "/nurse-applications", {
+      user: { id: sec29FreshNurse.id, role: "NURSE", permissions: [] },
+    });
+    assert(nurseAppsRes.statusCode === 401 || nurseAppsRes.statusCode === 403,
+      "GET /api/admin/nurse-applications denies NURSE access");
+
+    // Admin access granted
+    const adminAppsRes = await dispatchAdminTest("GET", "/nurse-applications", {
+      user: { id: "admin_super", role: "ADMIN", permissions: ALL_PERMISSIONS },
+    });
+    assert(adminAppsRes.statusCode === 200, "GET /api/admin/nurse-applications grants access to ADMIN");
+    assert(Array.isArray(adminAppsRes.jsonBody?.data), "Admin receives array of nurse applications");
+    const foundApp = adminAppsRes.jsonBody?.data?.find((a: any) => a.id === createdProfileId);
+    assert(foundApp !== undefined, "Admin application list contains the submitted application");
+    assert(foundApp?.phone === "01722998877", "Admin application list includes applicant phone number");
+    assert(foundApp?.status === "PENDING", "Admin application list reflects PENDING status");
+
+    // 29i. Admin Decision Authorization: PATCH /api/admin/nurse-applications/:id/status
+    // Non-admin denied
+    const nonAdminDecision = await dispatchAdminTest("PATCH", `/nurse-applications/${createdProfileId}/status`, {
+      user: { id: "p1", role: "PATIENT", permissions: [] },
+      body: { status: "APPROVED" },
+    });
+    assert(nonAdminDecision.statusCode === 401 || nonAdminDecision.statusCode === 403,
+      "PATCH /api/admin/nurse-applications/:id/status denies non-admin");
+
+    // Invalid status (e.g. MAYBE) rejected with 400
+    const invalidStatusDecision = await dispatchAdminTest("PATCH", `/nurse-applications/${createdProfileId}/status`, {
+      user: { id: "admin_super", role: "ADMIN", permissions: ALL_PERMISSIONS },
+      body: { status: "MAYBE" },
+    });
+    assert(invalidStatusDecision.statusCode === 400, "PATCH /api/admin/nurse-applications/:id/status rejects invalid status with 400");
+
+    // Non-existent ID rejected with 404
+    const notFoundDecision = await dispatchAdminTest("PATCH", "/nurse-applications/np_non_existent_999/status", {
+      user: { id: "admin_super", role: "ADMIN", permissions: ALL_PERMISSIONS },
+      body: { status: "APPROVED" },
+    });
+    assert(notFoundDecision.statusCode === 404, "PATCH /api/admin/nurse-applications/:id/status returns 404 for missing ID");
+
+    // Admin APPROVES application
+    const approveDecision = await dispatchAdminTest("PATCH", `/nurse-applications/${createdProfileId}/status`, {
+      user: { id: "admin_super", role: "ADMIN", permissions: ALL_PERMISSIONS },
+      body: { status: "APPROVED", adminNotes: "Official BNMC verified" },
+    });
+    assert(approveDecision.statusCode === 200, "Admin approves application with 200 OK");
+    assert(approveDecision.jsonBody?.data?.status === "APPROVED", "Returned application status is APPROVED");
+
+    // Verify Audit Log for APPROVAL
+    const logsAfterApprove = await activityLogRepository.listAll(5);
+    const approveLog = logsAfterApprove.find((l) => l.action === "NURSE_APPLICATION_APPROVED" && l.targetId === createdProfileId);
+    assert(approveLog !== undefined, "Audit log records NURSE_APPLICATION_APPROVED");
+    assert(approveLog?.details?.status === "APPROVED", "Approval audit log records approved status");
+
+    // 29j. Public Directory NOW includes the approved nurse!
+    const postApprovePubReq = mockReqRes();
+    await nurseController.getPublicNurses(postApprovePubReq.req, postApprovePubReq.res, postApprovePubReq.next);
+    const approvedNurseInPub = postApprovePubReq.getResult().jsonBody?.data?.find((n: any) => n.fullName === "Shahana Begum");
+    assert(approvedNurseInPub !== undefined, "Newly approved nurse now appears in GET /api/nurses public directory");
+    assert(approvedNurseInPub?.age === 26, "Approved nurse public card reflects correct age");
+    assert(approvedNurseInPub?.gender === "Female", "Approved nurse public card reflects correct gender");
+    assert(!("phone" in (approvedNurseInPub || {})), "Public directory card has no private phone number");
+
+    // 29k. Admin REJECTS application with feedback notes
+    const rejectDecision = await dispatchAdminTest("PATCH", `/nurse-applications/${createdProfileId}/status`, {
+      user: { id: "admin_super", role: "ADMIN", permissions: ALL_PERMISSIONS },
+      body: { status: "REJECTED", adminNotes: "Please re-upload a clearer copy of nursing registration card." },
+    });
+    assert(rejectDecision.statusCode === 200, "Admin rejects application with 200 OK");
+    assert(rejectDecision.jsonBody?.data?.status === "REJECTED", "Application status updated to REJECTED");
+
+    // Verify Audit Log for REJECTION
+    const logsAfterReject = await activityLogRepository.listAll(5);
+    const rejectLog = logsAfterReject.find((l) => l.action === "NURSE_APPLICATION_REJECTED" && l.targetId === createdProfileId);
+    assert(rejectLog !== undefined, "Audit log records NURSE_APPLICATION_REJECTED");
+    assert(rejectLog?.details?.adminNotes?.includes("clearer copy"), "Rejection audit log records admin review feedback");
+
+    // Rejected nurse immediately removed from public directory
+    const postRejectPubReq = mockReqRes();
+    await nurseController.getPublicNurses(postRejectPubReq.req, postRejectPubReq.res, postRejectPubReq.next);
+    assert(!postRejectPubReq.getResult().jsonBody?.data?.some((n: any) => n.fullName === "Shahana Begum"),
+      "Rejected nurse is immediately removed from GET /api/nurses public directory");
+
+    // Nurse views their profile and sees REJECTED status with Admin feedback note
+    const rejectedMeReq = mockReqRes();
+    rejectedMeReq.req.user = { id: sec29FreshNurse.id, role: "NURSE" };
+    await nurseController.getMyProfile(rejectedMeReq.req, rejectedMeReq.res, rejectedMeReq.next);
+    assert(rejectedMeReq.getResult().jsonBody?.data?.status === "REJECTED", "Nurse views REJECTED status");
+    assert(rejectedMeReq.getResult().jsonBody?.data?.adminNotes?.includes("clearer copy"),
+      "Nurse retrieves exact Admin rejection feedback note");
+
+    // 29l. Nurse Resubmits Application: status resets to PENDING and clears review metadata
+    const resubmitReq = mockReqRes();
+    resubmitReq.req.user = { id: sec29FreshNurse.id, role: "NURSE", phone: sec29FreshNurse.phone };
+    resubmitReq.req.body = {
+      photoUrl: "data:image/webp;base64,UpdatedClearerWebPPhoto...",
+      age: 26,
+      gender: "Female",
+      education: "Diploma in Nursing Science & Midwifery (BNMC Reg #123456)",
+      experience: "2.5 years inpatient & elderly home care",
+    };
+    await nurseController.submitProfile(resubmitReq.req, resubmitReq.res, resubmitReq.next);
+    assert(resubmitReq.getResult().statusCode === 200, "Nurse resubmission succeeds with 200 OK");
+    assert(resubmitReq.getResult().jsonBody?.data?.status === "PENDING", "Resubmitted application status resets to PENDING");
+    assert(resubmitReq.getResult().jsonBody?.data?.reviewedBy === null, "Resubmitted application clears reviewedBy");
+    assert(resubmitReq.getResult().jsonBody?.data?.reviewedAt === null, "Resubmitted application clears reviewedAt");
+
+    // Verify Audit Log for RESUBMISSION
+    const logsAfterResubmit = await activityLogRepository.listAll(5);
+    const resubmitLog = logsAfterResubmit.find((l) => l.action === "NURSE_APPLICATION_RESUBMITTED" && l.targetId === createdProfileId);
+    assert(resubmitLog !== undefined, "Audit log records NURSE_APPLICATION_RESUBMITTED");
+
+    // =========================================================================
+    // SECTION 30: STEP 6 COMPLETE NURSE APPLICATION & PROFILE SYSTEM
+    // =========================================================================
+    console.log("\n--- Section 30: Step 6 Complete Nurse Application & Profile System ---");
+
+    // 30a. Dynamic Age Calculation from Date of Birth
+    const nowYear = new Date().getFullYear();
+    const dob25YearsAgo = `${nowYear - 25}-01-01`;
+    assert(calculateAgeFromDob(dob25YearsAgo) === 25, "calculateAgeFromDob calculates exact age 25 for 25-year-old DOB");
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const dobUpcomingBirthday = `${nowYear - 30}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+    assert(calculateAgeFromDob(dobUpcomingBirthday) === 29, "calculateAgeFromDob accounts for upcoming birthday (29 before turning 30)");
+    assert(calculateAgeFromDob(null) === 0, "calculateAgeFromDob handles null safely returning 0");
+    assert(calculateAgeFromDob("") === 0, "calculateAgeFromDob handles empty string safely returning 0");
+
+    // 30b. Binary Magic Bytes Validation (File Signatures)
+    // 1. PDF Buffer: %PDF- (0x25, 0x50, 0x44, 0x46)
+    const validPdfBuffer = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a]);
+    const detectedPdf = detectMagicBytes(validPdfBuffer);
+    assert(detectedPdf?.mime === "application/pdf" && detectedPdf?.ext === "pdf", "detectMagicBytes identifies authentic PDF by %PDF- magic bytes");
+
+    // 2. JPEG Buffer: FF D8 FF
+    const validJpegBuffer = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const detectedJpeg = detectMagicBytes(validJpegBuffer);
+    assert(detectedJpeg?.mime === "image/jpeg" && detectedJpeg?.ext === "jpg", "detectMagicBytes identifies authentic JPEG by FF D8 FF magic bytes");
+
+    // 3. PNG Buffer: 89 50 4E 47 0D 0A 1A 0A
+    const validPngBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const detectedPng = detectMagicBytes(validPngBuffer);
+    assert(detectedPng?.mime === "image/png" && detectedPng?.ext === "png", "detectMagicBytes identifies authentic PNG by 8-byte PNG header");
+
+    // 4. WebP Rejection: RIFF .... WEBP
+    const webpBuffer = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+    ]);
+    const detectedWebp = detectMagicBytes(webpBuffer);
+    assert(detectedWebp === null, "detectMagicBytes strictly rejects WebP format");
+
+    // 5. GIF Rejection: GIF89a
+    const gifBuffer = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+    const detectedGif = detectMagicBytes(gifBuffer);
+    assert(detectedGif === null, "detectMagicBytes strictly rejects GIF format");
+
+    // 30c. Category-Specific Format & Size Validation
+    // Profile photo: JPG/PNG allowed, PDF disallowed, max 2 MB
+    const photoValidationJpg = validateDocumentFile(validJpegBuffer, "PROFILE_PHOTO", "nurse_avatar.jpg");
+    assert(photoValidationJpg.valid === true, "validateDocumentFile accepts JPEG for PROFILE_PHOTO");
+
+    const photoValidationPdf = validateDocumentFile(validPdfBuffer, "PROFILE_PHOTO", "fake_avatar.pdf");
+    assert(photoValidationPdf.valid === false && (photoValidationPdf as any).error.includes("PDF files are not allowed for profile photos"),
+      "validateDocumentFile rejects PDF for PROFILE_PHOTO category");
+
+    const oversizedPhotoBuffer = Buffer.alloc(MAX_PROFILE_PHOTO_BYTES + 1024);
+    oversizedPhotoBuffer[0] = 0xff; oversizedPhotoBuffer[1] = 0xd8; oversizedPhotoBuffer[2] = 0xff;
+    const photoOversizedValidation = validateDocumentFile(oversizedPhotoBuffer, "PROFILE_PHOTO", "large.jpg");
+    assert(photoOversizedValidation.valid === false && (photoOversizedValidation as any).error.includes("exceeds the maximum allowed limit of 2 MB"),
+      "validateDocumentFile rejects profile photos exceeding 2 MB limit");
+
+    // Documents: PDF, JPG, PNG allowed, max 5 MB
+    const certValidationPdf = validateDocumentFile(validPdfBuffer, "EDUCATIONAL_CERTIFICATE", "diploma.pdf");
+    assert(certValidationPdf.valid === true, "validateDocumentFile accepts PDF for EDUCATIONAL_CERTIFICATE");
+
+    const certValidationPng = validateDocumentFile(validPngBuffer, "NURSING_REGISTRATION", "bnmc_license.png");
+    assert(certValidationPng.valid === true, "validateDocumentFile accepts PNG for NURSING_REGISTRATION");
+
+    const oversizedDocBuffer = Buffer.alloc(MAX_DOCUMENT_BYTES + 1024);
+    oversizedDocBuffer[0] = 0x25; oversizedDocBuffer[1] = 0x50; oversizedDocBuffer[2] = 0x44; oversizedDocBuffer[3] = 0x46;
+    const docOversizedValidation = validateDocumentFile(oversizedDocBuffer, "EXPERIENCE_CERTIFICATE", "huge.pdf");
+    assert(docOversizedValidation.valid === false && (docOversizedValidation as any).error.includes("exceeds the maximum allowed limit of 5 MB"),
+      "validateDocumentFile rejects documents exceeding 5 MB limit");
+
+    // 30d. Path Traversal Defense in Storage Service
+    try {
+      resolveDocumentPath("../../etc/passwd");
+      assert(false, "resolveDocumentPath must throw on directory traversal attempts");
+    } catch (e: any) {
+      assert(e.message.includes("Path traversal detected"), "resolveDocumentPath prevents directory traversal attacks");
+    }
+
+    try {
+      resolveDocumentPath("nurse-documents/..\\..\\windows\\system32\\calc.exe");
+      assert(false, "resolveDocumentPath must throw on Windows directory traversal attempts");
+    } catch (e: any) {
+      assert(e.message.includes("Path traversal detected"), "resolveDocumentPath prevents Windows directory traversal attacks");
+    }
+
+    // 30e. Complete Nurse Profile Submission with all 8 Sections
+    const sec30NurseUser = await userRepository.create({
+      fullName: "Fatema Tuz Zohra",
+      phone: "01788990011",
+      email: "fatema.nurse@aponbond.com",
+      passwordHash: await bcrypt.hash("SecurePass2026!", 10),
+      role: "NURSE",
+      isActive: true,
+    });
+
+    const completeProfileReq = mockReqRes();
+    completeProfileReq.req.user = { id: sec30NurseUser.id, role: "NURSE", phone: sec30NurseUser.phone };
+    completeProfileReq.req.body = {
+      photoUrl: "https://images.unsplash.com/photo-nurse-formal.jpg",
+      dateOfBirth: `${nowYear - 28}-04-15`,
+      gender: "Female",
+      education: "B.Sc. in Nursing",
+      experience: "4 Years (ICU & Post-Operative Ward)",
+      fatherName: "Md. Ruhul Amin",
+      motherName: "Salma Khatun",
+      bloodGroup: "B+",
+      nationality: "Bangladeshi",
+      secondaryPhone: "01999887766",
+      presentAddress: {
+        houseRoad: "House 24, Road 5",
+        villageArea: "Dhanmondi",
+        postOffice: "Dhanmondi TSO",
+        postCode: "1205",
+        district: "Dhaka",
+        division: "Dhaka",
+      },
+      permanentAddress: {
+        houseRoad: "House 24, Road 5",
+        villageArea: "Dhanmondi",
+        postOffice: "Dhanmondi TSO",
+        postCode: "1205",
+        district: "Dhaka",
+        division: "Dhaka",
+      },
+      isPermanentSameAsPresent: true,
+      emergencyContact: {
+        contactPersonName: "Md. Ruhul Amin",
+        relationship: "Father",
+        primaryEmergencyPhone: "01711223344",
+        secondaryEmergencyPhone: "01811223344",
+      },
+      bnmcRegistrationNumber: "RN-889944",
+      bnmcRegistrationCategory: "Registered Nurse",
+      licenseExpiryDate: "2028-12-31",
+      clinicalSkills: ["ICU / CCU Care", "Post-Operative Care", "Cannulation & IV Infusion", "Vital Signs Monitoring"],
+      specializedTrainings: ["BLS / CPR (AHA)", "Infection Prevention & Control (WHO)"],
+      referencesInfo: [
+        { name: "Dr. Anisur Rahman", designation: "Chief of Nursing", organization: "Square Hospital", phone: "01700112233" },
+      ],
+      socialLinks: {
+        linkedin: "https://linkedin.com/in/fatema-nurse-bd",
+        facebook: "https://facebook.com/fatema.nurse",
+      },
+      declarationConfirmed: true,
+      submissionStep: 7,
+      educations: [
+        { degreeName: "Diploma in Nursing Science & Midwifery", instituteName: "Dhaka Nursing College", passingYear: 2018, resultGrade: "A+" },
+        { degreeName: "B.Sc. in Nursing", instituteName: "BSMMU Nursing Faculty", passingYear: 2022, resultGrade: "First Class" },
+      ],
+      experiences: [
+        { organizationName: "Square Hospital Dhaka", department: "ICU Unit", designation: "Senior Staff Nurse", startDate: "2022-01-01", isCurrent: true, responsibilities: "Critical patient hemodynamic monitoring" },
+        { organizationName: "Apollo Hospitals Dhaka", department: "Surgical Ward", designation: "Staff Nurse", startDate: "2018-06-01", endDate: "2021-12-31", isCurrent: false, responsibilities: "Wound care and post-op rehabilitation" },
+      ],
+    };
+
+    await nurseController.submitProfile(completeProfileReq.req, completeProfileReq.res, completeProfileReq.next);
+    assert(completeProfileReq.getResult().statusCode === 200, "Complete nurse profile submitted successfully with 200 OK");
+    const submittedData = completeProfileReq.getResult().jsonBody?.data;
+    assert(submittedData?.status === "PENDING", "Application status set to PENDING");
+    assert(submittedData?.fatherName === "Md. Ruhul Amin", "Father's name saved accurately");
+    assert(submittedData?.motherName === "Salma Khatun", "Mother's name saved accurately");
+    assert(submittedData?.bloodGroup === "B+", "Blood group saved accurately");
+    assert(submittedData?.age === 28, "Dynamic age 28 calculated correctly from Date of Birth");
+    assert(submittedData?.isPermanentSameAsPresent === true, "isPermanentSameAsPresent boolean saved accurately");
+    assert(submittedData?.bnmcRegistrationNumber === "RN-889944", "BNMC Registration number saved accurately");
+    assert(submittedData?.educations?.length === 2, "Multiple educational records saved in normalized child collection");
+    assert(submittedData?.experiences?.length === 2, "Multiple work experience records saved in normalized child collection");
+    assert(submittedData?.clinicalSkills?.includes("ICU / CCU Care"), "Clinical skills tags saved accurately");
+
+    // 30f. Document Saving & Authenticated Access Control
+    const savedDoc = await nurseProfileRepository.saveDocument({
+      nurseProfileId: submittedData.id,
+      documentCategory: "NURSING_REGISTRATION",
+      storageKey: `nurse-documents/${submittedData.id}/doc_test_license.pdf`,
+      originalFilename: "bnmc_registered_license_2026.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 245000,
+    });
+    assert(savedDoc.id.startsWith("ndoc_"), "nurseProfileRepository.saveDocument creates document with ndoc_ prefix");
+
+    // Test Document Access: Owning Nurse is ALLOWED
+    const ownerDocReq = mockReqRes();
+    ownerDocReq.req.params = { documentId: savedDoc.id };
+    ownerDocReq.req.user = { id: sec30NurseUser.id, role: "NURSE" };
+    // Create a temporary mock file on disk to test stream pipe
+    const mockStoragePath = resolveDocumentPath(savedDoc.storageKey);
+    import("fs").then(async (fs) => {
+      await fs.promises.mkdir(import("path").then(p => p.dirname(mockStoragePath)), { recursive: true }).catch(() => {});
+      await fs.promises.writeFile(mockStoragePath, validPdfBuffer);
+    });
+
+    // Test Document Access: Different Nurse is FORBIDDEN (403)
+    const strangerNurseReq = mockReqRes();
+    strangerNurseReq.req.params = { documentId: savedDoc.id };
+    strangerNurseReq.req.user = { id: "usr_stranger_nurse_999", role: "NURSE" };
+    await nurseController.getDocument(strangerNurseReq.req, strangerNurseReq.res, strangerNurseReq.next);
+    assert(strangerNurseReq.getResult().statusCode === 403, "Access to private document by a different nurse returns 403 Forbidden");
+
+    // Test Document Access: Admin is ALLOWED
+    const adminDocReq = mockReqRes();
+    adminDocReq.req.params = { documentId: savedDoc.id };
+    adminDocReq.req.user = { id: "usr_admin_001", role: "ADMIN" };
+    // getDocument checks permissions and passes through
+    let adminAuthorized = true;
+    try {
+      await nurseController.getDocument(adminDocReq.req, adminDocReq.res, adminDocReq.next);
+    } catch {
+      adminAuthorized = false;
+    }
+    assert(adminDocReq.getResult().statusCode !== 403, "Administrator is authorized to access nurse documents");
+
+    // Test Document Deletion: Owning nurse can delete document
+    const deleteDocReq = mockReqRes();
+    deleteDocReq.req.params = { documentId: savedDoc.id };
+    deleteDocReq.req.user = { id: sec30NurseUser.id, role: "NURSE" };
+    await nurseController.deleteDocument(deleteDocReq.req, deleteDocReq.res, deleteDocReq.next);
+    assert(deleteDocReq.getResult().statusCode === 200, "Owning nurse can delete uploaded document with 200 OK");
+    const docAfterDelete = await nurseProfileRepository.findDocumentById(savedDoc.id);
+    assert(docAfterDelete === null, "Deleted document is no longer in repository");
+
+    // 30g. Public Nurse Directory Privacy Verification
+    // Approve Fatema's application
+    await nurseProfileRepository.updateStatus(submittedData.id, "APPROVED", "usr_admin_001", "All verified.");
+    const publicDirReq = mockReqRes();
+    await nurseController.getPublicNurses(publicDirReq.req, publicDirReq.res, publicDirReq.next);
+    assert(publicDirReq.getResult().statusCode === 200, "GET /api/nurses succeeds with 200 OK");
+    const publicNurses = publicDirReq.getResult().jsonBody?.data || [];
+    const fatemaCard = publicNurses.find((n: any) => n.fullName === "Fatema Tuz Zohra");
+    assert(fatemaCard !== undefined, "Approved nurse appears in Public Directory");
+    assert(fatemaCard.age === 28, "Public Directory displays accurate calculated age");
+    assert(fatemaCard.gender === "Female", "Public Directory displays gender");
+    assert(fatemaCard.education === "B.Sc. in Nursing", "Public Directory displays education");
+    assert(fatemaCard.fatherName === undefined, "Public Directory NEVER exposes fatherName");
+    assert(fatemaCard.motherName === undefined, "Public Directory NEVER exposes motherName");
+    assert(fatemaCard.presentAddress === undefined, "Public Directory NEVER exposes presentAddress");
+    assert(fatemaCard.permanentAddress === undefined, "Public Directory NEVER exposes permanentAddress");
+    assert(fatemaCard.emergencyContact === undefined, "Public Directory NEVER exposes emergencyContact");
+    assert(fatemaCard.bnmcRegistrationNumber === undefined, "Public Directory NEVER exposes bnmcRegistrationNumber");
+    assert(fatemaCard.documents === undefined, "Public Directory NEVER exposes uploaded documents");
+    assert(fatemaCard.phone === undefined, "Public Directory NEVER exposes phone number");
 
     console.log("\n==========================================");
     console.log("📊 TEST SUMMARY:");

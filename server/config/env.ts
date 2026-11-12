@@ -1,3 +1,4 @@
+import path from "path";
 import "dotenv/config";
 
 const rawCors = process.env.CORS_ORIGIN || "http://localhost:5173,http://localhost:8443";
@@ -48,4 +49,5 @@ export const env = {
   JWT_SECRET: resolveJwtSecret(nodeEnv, process.env.JWT_SECRET),
   DATABASE_URL: process.env.DATABASE_URL || "",
   ADMIN_KEY: process.env.ADMIN_KEY || "",
+  STORAGE_ROOT: process.env.STORAGE_ROOT || path.resolve(process.cwd(), "storage", "uploads"),
 };

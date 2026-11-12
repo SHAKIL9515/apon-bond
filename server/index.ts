@@ -8,6 +8,7 @@ import { authRoutes } from "./routes/auth.routes.js";
 import { bookingRoutes } from "./routes/booking.routes.js";
 import { contactRoutes } from "./routes/contact.routes.js";
 import { serviceRoutes } from "./routes/service.routes.js";
+import { nurseRoutes } from "./routes/nurse.routes.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 
 const app = express();
@@ -35,6 +36,11 @@ const corsOptions: CorsOptions = {
 };
 
 app.use(cors(corsOptions));
+
+// Scoped JSON body parser strictly for nurse profile uploads (allows up to 2.5MB for expanded profile and photo payloads)
+app.use("/api/nurse/profile", express.json({ limit: "2500kb" }));
+
+// Standard global JSON body parser for all other application routes (default 100kb preserved)
 app.use(express.json());
 
 // System Health & Storage Status
@@ -60,6 +66,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api", serviceRoutes);
+app.use("/api", nurseRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/admin", adminRoutes);
 

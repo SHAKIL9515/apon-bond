@@ -3,15 +3,25 @@ import type {
   ActivityLog,
   Booking,
   ContactMessage,
+  CreateNurseProfileDTO,
   IActivityLogRepository,
   IBookingRepository,
   IContactRepository,
+  INurseProfileRepository,
   IPermissionRepository,
   IUserRepository,
+  NurseApplicationDetail,
+  NurseApplicationStatus,
+  NurseDocument,
+  NurseEducation,
+  NurseExperience,
+  NurseProfile,
   Permission,
+  PublicNurseCard,
   Role,
   User,
 } from "./types.js";
+import { calculateAgeFromDob } from "./types.js";
 
 function normalizeBDPhone(phone: string): string {
   let cleaned = phone.replace(/[\s-]/g, "");
@@ -68,6 +78,58 @@ function mapContactRow(row: any): ContactMessage {
     phone: row.phone,
     message: row.message || undefined,
     createdAt: new Date(row.created_at),
+  };
+}
+
+function mapNurseProfileRow(row: any): NurseProfile {
+  const dynamicAge = row.date_of_birth
+    ? calculateAgeFromDob(row.date_of_birth)
+    : row.age !== undefined && row.age !== null
+    ? parseInt(row.age, 10)
+    : 0;
+
+  return {
+    id: row.id,
+    userId: row.user_id,
+    photoUrl: row.photo_url,
+    age: dynamicAge,
+    gender: row.gender,
+    education: row.education,
+    experience: row.experience,
+    status: row.status as NurseApplicationStatus,
+    adminNotes: row.admin_notes || null,
+    reviewedBy: row.reviewed_by || null,
+    reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : null,
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+    fatherName: row.father_name || undefined,
+    motherName: row.mother_name || undefined,
+    dateOfBirth: row.date_of_birth
+      ? typeof row.date_of_birth === "string"
+        ? row.date_of_birth.slice(0, 10)
+        : row.date_of_birth.toISOString().slice(0, 10)
+      : undefined,
+    bloodGroup: row.blood_group || undefined,
+    nationality: row.nationality || undefined,
+    secondaryPhone: row.secondary_phone || undefined,
+    presentAddress: row.present_address || undefined,
+    permanentAddress: row.permanent_address || undefined,
+    isPermanentSameAsPresent: row.is_permanent_same_as_present ?? false,
+    emergencyContact: row.emergency_contact || undefined,
+    bnmcRegistrationNumber: row.bnmc_registration_number || undefined,
+    bnmcRegistrationCategory: row.bnmc_registration_category || undefined,
+    licenseExpiryDate: row.license_expiry_date
+      ? typeof row.license_expiry_date === "string"
+        ? row.license_expiry_date.slice(0, 10)
+        : row.license_expiry_date.toISOString().slice(0, 10)
+      : undefined,
+    clinicalSkills: row.clinical_skills || undefined,
+    specializedTrainings: row.specialized_trainings || undefined,
+    referencesInfo: row.references_info || undefined,
+    socialLinks: row.social_links || undefined,
+    declarationConfirmed: row.declaration_confirmed ?? false,
+    declarationDate: row.declaration_date ? new Date(row.declaration_date) : undefined,
+    submissionStep: row.submission_step ?? 1,
   };
 }
 
@@ -474,8 +536,458 @@ export class PostgresActivityLogRepository implements IActivityLogRepository {
   }
 }
 
+export class PostgresNurseProfileRepository implements INurseProfileRepository {
+  private hasExpandedSchema: boolean | null = null;
+  private hasChildTables: boolean | null = null;
+
+  private async checkSchema(client: any): Promise<boolean> {
+    if (this.hasExpandedSchema !== null) return this.hasExpandedSchema;
+    try {
+      const res = await client.query(
+        `SELECT 1 FROM information_schema.columns 
+         WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'date_of_birth' LIMIT 1;`,
+      );
+      this.hasExpandedSchema = res.rows.length > 0;
+      return this.hasExpandedSchema;
+    } catch {
+      return false;
+    }
+  }
+
+  private async checkChildTables(client: any): Promise<boolean> {
+    if (this.hasChildTables !== null) return this.hasChildTables;
+    try {
+      const res = await client.query(
+        `SELECT 1 FROM information_schema.tables 
+         WHERE table_schema = current_schema() AND table_name = 'nurse_educations' LIMIT 1;`,
+      );
+      this.hasChildTables = res.rows.length > 0;
+      return this.hasChildTables;
+    } catch {
+      return false;
+    }
+  }
+
+  private async enrichProfile(clientOrPool: any, profile: NurseProfile): Promise<NurseProfile> {
+    const hasChildren = await this.checkChildTables(clientOrPool);
+    if (!hasChildren) {
+      return {
+        ...profile,
+        educations: [],
+        experiences: [],
+        documents: [],
+      };
+    }
+
+    try {
+      const [eduRes, expRes, docRes] = await Promise.all([
+        clientOrPool.query(
+          `SELECT * FROM nurse_educations WHERE nurse_profile_id = $1 ORDER BY passing_year DESC;`,
+          [profile.id],
+        ),
+        clientOrPool.query(
+          `SELECT * FROM nurse_experiences WHERE nurse_profile_id = $1 ORDER BY start_date DESC;`,
+          [profile.id],
+        ),
+        clientOrPool.query(
+          `SELECT * FROM nurse_documents WHERE nurse_profile_id = $1 ORDER BY created_at DESC;`,
+          [profile.id],
+        ),
+      ]);
+
+      const educations: NurseEducation[] = eduRes.rows.map((r: any) => ({
+        id: r.id,
+        nurseProfileId: r.nurse_profile_id,
+        degreeName: r.degree_name,
+        instituteName: r.institute_name,
+        passingYear: parseInt(r.passing_year, 10),
+        resultGrade: r.result_grade || undefined,
+        isHighest: r.is_highest === true,
+        createdAt: new Date(r.created_at),
+      }));
+
+      const experiences: NurseExperience[] = expRes.rows.map((r: any) => ({
+        id: r.id,
+        nurseProfileId: r.nurse_profile_id,
+        organizationName: r.organization_name,
+        department: r.department || undefined,
+        designation: r.designation,
+        startDate: r.start_date ? new Date(r.start_date).toISOString().slice(0, 10) : "",
+        endDate: r.end_date ? new Date(r.end_date).toISOString().slice(0, 10) : undefined,
+        isCurrent: r.is_current === true,
+        responsibilities: r.responsibilities || undefined,
+        createdAt: new Date(r.created_at),
+      }));
+
+      const documents: NurseDocument[] = docRes.rows.map((r: any) => ({
+        id: r.id,
+        nurseProfileId: r.nurse_profile_id,
+        documentCategory: r.document_category,
+        storageKey: r.storage_key,
+        originalFilename: r.original_filename,
+        mimeType: r.mime_type,
+        fileSizeBytes: parseInt(r.file_size_bytes, 10),
+        createdAt: new Date(r.created_at),
+      }));
+
+      return {
+        ...profile,
+        educations,
+        experiences,
+        documents,
+      };
+    } catch {
+      return profile;
+    }
+  }
+
+  async createOrUpdate(data: CreateNurseProfileDTO): Promise<NurseProfile> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+      const hasExpanded = await this.checkSchema(client);
+      const computedAge = data.dateOfBirth
+        ? calculateAgeFromDob(data.dateOfBirth)
+        : data.age !== undefined
+        ? data.age
+        : 25;
+
+      const id = `np_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      let profileRow: any;
+
+      if (hasExpanded) {
+        const res = await client.query(
+          `INSERT INTO nurse_profiles (
+            id, user_id, photo_url, age, gender, education, experience, status, reviewed_by, reviewed_at, updated_at,
+            father_name, mother_name, date_of_birth, blood_group, nationality, secondary_phone,
+            present_address, permanent_address, is_permanent_same_as_present, emergency_contact,
+            bnmc_registration_number, bnmc_registration_category, license_expiry_date,
+            clinical_skills, specialized_trainings, references_info, social_links,
+            declaration_confirmed, declaration_date, submission_step
+          )
+          VALUES (
+            $1, $2, $3, $4, $5, $6, $7, 'PENDING', NULL, NULL, NOW(),
+            $8, $9, $10, $11, $12, $13,
+            $14, $15, $16, $17,
+            $18, $19, $20,
+            $21, $22, $23, $24,
+            $25, $26, $27
+          )
+          ON CONFLICT (user_id) DO UPDATE SET
+            photo_url = EXCLUDED.photo_url,
+            age = EXCLUDED.age,
+            gender = EXCLUDED.gender,
+            education = EXCLUDED.education,
+            experience = EXCLUDED.experience,
+            status = 'PENDING',
+            reviewed_by = NULL,
+            reviewed_at = NULL,
+            updated_at = NOW(),
+            father_name = COALESCE(EXCLUDED.father_name, nurse_profiles.father_name),
+            mother_name = COALESCE(EXCLUDED.mother_name, nurse_profiles.mother_name),
+            date_of_birth = COALESCE(EXCLUDED.date_of_birth, nurse_profiles.date_of_birth),
+            blood_group = COALESCE(EXCLUDED.blood_group, nurse_profiles.blood_group),
+            nationality = COALESCE(EXCLUDED.nationality, nurse_profiles.nationality),
+            secondary_phone = COALESCE(EXCLUDED.secondary_phone, nurse_profiles.secondary_phone),
+            present_address = COALESCE(EXCLUDED.present_address, nurse_profiles.present_address),
+            permanent_address = COALESCE(EXCLUDED.permanent_address, nurse_profiles.permanent_address),
+            is_permanent_same_as_present = COALESCE(EXCLUDED.is_permanent_same_as_present, nurse_profiles.is_permanent_same_as_present),
+            emergency_contact = COALESCE(EXCLUDED.emergency_contact, nurse_profiles.emergency_contact),
+            bnmc_registration_number = COALESCE(EXCLUDED.bnmc_registration_number, nurse_profiles.bnmc_registration_number),
+            bnmc_registration_category = COALESCE(EXCLUDED.bnmc_registration_category, nurse_profiles.bnmc_registration_category),
+            license_expiry_date = COALESCE(EXCLUDED.license_expiry_date, nurse_profiles.license_expiry_date),
+            clinical_skills = COALESCE(EXCLUDED.clinical_skills, nurse_profiles.clinical_skills),
+            specialized_trainings = COALESCE(EXCLUDED.specialized_trainings, nurse_profiles.specialized_trainings),
+            references_info = COALESCE(EXCLUDED.references_info, nurse_profiles.references_info),
+            social_links = COALESCE(EXCLUDED.social_links, nurse_profiles.social_links),
+            declaration_confirmed = COALESCE(EXCLUDED.declaration_confirmed, nurse_profiles.declaration_confirmed),
+            declaration_date = CASE WHEN EXCLUDED.declaration_confirmed = TRUE THEN NOW() ELSE nurse_profiles.declaration_date END,
+            submission_step = COALESCE(EXCLUDED.submission_step, nurse_profiles.submission_step)
+          RETURNING *;`,
+          [
+            id,
+            data.userId,
+            data.photoUrl,
+            computedAge,
+            data.gender,
+            data.education,
+            data.experience,
+            data.fatherName || null,
+            data.motherName || null,
+            data.dateOfBirth || null,
+            data.bloodGroup || null,
+            data.nationality || "Bangladeshi",
+            data.secondaryPhone || null,
+            data.presentAddress ? JSON.stringify(data.presentAddress) : null,
+            data.permanentAddress ? JSON.stringify(data.permanentAddress) : null,
+            data.isPermanentSameAsPresent ?? false,
+            data.emergencyContact ? JSON.stringify(data.emergencyContact) : null,
+            data.bnmcRegistrationNumber || null,
+            data.bnmcRegistrationCategory || null,
+            data.licenseExpiryDate || null,
+            data.clinicalSkills ? JSON.stringify(data.clinicalSkills) : null,
+            data.specializedTrainings ? JSON.stringify(data.specializedTrainings) : null,
+            data.referencesInfo ? JSON.stringify(data.referencesInfo) : null,
+            data.socialLinks ? JSON.stringify(data.socialLinks) : null,
+            data.declarationConfirmed ?? false,
+            data.declarationConfirmed ? new Date() : null,
+            data.submissionStep || 1,
+          ],
+        );
+        profileRow = res.rows[0];
+      } else {
+        const res = await client.query(
+          `INSERT INTO nurse_profiles (id, user_id, photo_url, age, gender, education, experience, status, reviewed_by, reviewed_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NULL, NULL, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             photo_url = EXCLUDED.photo_url,
+             age = EXCLUDED.age,
+             gender = EXCLUDED.gender,
+             education = EXCLUDED.education,
+             experience = EXCLUDED.experience,
+             status = 'PENDING',
+             reviewed_by = NULL,
+             reviewed_at = NULL,
+             updated_at = NOW()
+           RETURNING *;`,
+          [id, data.userId, data.photoUrl, computedAge, data.gender, data.education, data.experience],
+        );
+        profileRow = res.rows[0];
+      }
+
+      const profileId = profileRow.id;
+      const hasChildren = await this.checkChildTables(client);
+
+      if (hasChildren) {
+        if (data.educations && Array.isArray(data.educations)) {
+          await client.query(`DELETE FROM nurse_educations WHERE nurse_profile_id = $1;`, [profileId]);
+          for (const edu of data.educations) {
+            const eduId = `nedu_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            await client.query(
+              `INSERT INTO nurse_educations (id, nurse_profile_id, degree_name, institute_name, passing_year, result_grade, is_highest)
+               VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+              [eduId, profileId, edu.degreeName, edu.instituteName, edu.passingYear, edu.resultGrade || null, edu.isHighest ?? false],
+            );
+          }
+        }
+
+        if (data.experiences && Array.isArray(data.experiences)) {
+          await client.query(`DELETE FROM nurse_experiences WHERE nurse_profile_id = $1;`, [profileId]);
+          for (const exp of data.experiences) {
+            const expId = `nexp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            await client.query(
+              `INSERT INTO nurse_experiences (id, nurse_profile_id, organization_name, department, designation, start_date, end_date, is_current, responsibilities)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);`,
+              [
+                expId,
+                profileId,
+                exp.organizationName,
+                exp.department || null,
+                exp.designation,
+                exp.startDate,
+                exp.endDate || null,
+                exp.isCurrent ?? false,
+                exp.responsibilities || null,
+              ],
+            );
+          }
+        }
+      }
+
+      await client.query("COMMIT;");
+      return await this.enrichProfile(pool, mapNurseProfileRow(profileRow));
+    } catch (err) {
+      await client.query("ROLLBACK;");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async findByUserId(userId: string): Promise<NurseProfile | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM nurse_profiles WHERE user_id = $1 LIMIT 1;`,
+      [userId],
+    );
+    if (!res.rows.length) return null;
+    return await this.enrichProfile(pool, mapNurseProfileRow(res.rows[0]));
+  }
+
+  async findById(id: string): Promise<NurseProfile | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM nurse_profiles WHERE id = $1 LIMIT 1;`,
+      [id],
+    );
+    if (!res.rows.length) return null;
+    return await this.enrichProfile(pool, mapNurseProfileRow(res.rows[0]));
+  }
+
+  async listApproved(): Promise<PublicNurseCard[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT np.id, u.full_name, np.photo_url, np.age, np.gender, np.education, np.experience,
+              np.date_of_birth
+       FROM nurse_profiles np
+       JOIN users u ON np.user_id = u.id
+       WHERE np.status = 'APPROVED' AND u.is_active = TRUE
+       ORDER BY np.updated_at DESC;`,
+    );
+    return res.rows.map((row) => ({
+      id: row.id,
+      fullName: row.full_name,
+      photoUrl: row.photo_url,
+      age: row.date_of_birth ? calculateAgeFromDob(row.date_of_birth) : parseInt(row.age, 10),
+      gender: row.gender,
+      education: row.education,
+      experience: row.experience,
+    }));
+  }
+
+  async listAllApplications(statusFilter?: NurseApplicationStatus): Promise<NurseApplicationDetail[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    let query = `
+      SELECT np.*, u.full_name, u.phone, u.email, u.created_at AS user_created_at, u.is_active AS user_is_active
+      FROM nurse_profiles np
+      JOIN users u ON np.user_id = u.id
+    `;
+    const params: any[] = [];
+    if (statusFilter) {
+      query += ` WHERE np.status = $1`;
+      params.push(statusFilter);
+    }
+    query += ` ORDER BY np.updated_at DESC;`;
+
+    const res = await pool.query(query, params);
+    const enrichedList: NurseApplicationDetail[] = [];
+    for (const row of res.rows) {
+      const enrichedProfile = await this.enrichProfile(pool, mapNurseProfileRow(row));
+      enrichedList.push({
+        ...enrichedProfile,
+        fullName: row.full_name,
+        phone: row.phone,
+        email: row.email || undefined,
+        userCreatedAt: new Date(row.user_created_at),
+        userIsActive: row.user_is_active !== false,
+      });
+    }
+    return enrichedList;
+  }
+
+  async updateStatus(
+    id: string,
+    status: NurseApplicationStatus,
+    reviewedBy?: string | null,
+    adminNotes?: string | null,
+  ): Promise<NurseProfile | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `UPDATE nurse_profiles
+       SET status = $1, reviewed_by = $2, admin_notes = COALESCE($3, admin_notes), reviewed_at = NOW(), updated_at = NOW()
+       WHERE id = $4
+       RETURNING *;`,
+      [status, reviewedBy || null, adminNotes || null, id],
+    );
+    if (!res.rows.length) return null;
+    return await this.enrichProfile(pool, mapNurseProfileRow(res.rows[0]));
+  }
+
+  // Document attachments
+  async saveDocument(data: Omit<NurseDocument, "id" | "createdAt">): Promise<NurseDocument> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const id = `ndoc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const res = await pool.query(
+      `INSERT INTO nurse_documents (id, nurse_profile_id, document_category, storage_key, original_filename, mime_type, file_size_bytes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *;`,
+      [id, data.nurseProfileId, data.documentCategory, data.storageKey, data.originalFilename, data.mimeType, data.fileSizeBytes],
+    );
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      nurseProfileId: r.nurse_profile_id,
+      documentCategory: r.document_category,
+      storageKey: r.storage_key,
+      originalFilename: r.original_filename,
+      mimeType: r.mime_type,
+      fileSizeBytes: parseInt(r.file_size_bytes, 10),
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  async findDocumentById(id: string): Promise<NurseDocument | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM nurse_documents WHERE id = $1 LIMIT 1;`,
+      [id],
+    );
+    if (!res.rows.length) return null;
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      nurseProfileId: r.nurse_profile_id,
+      documentCategory: r.document_category,
+      storageKey: r.storage_key,
+      originalFilename: r.original_filename,
+      mimeType: r.mime_type,
+      fileSizeBytes: parseInt(r.file_size_bytes, 10),
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  async listDocuments(nurseProfileId: string): Promise<NurseDocument[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM nurse_documents WHERE nurse_profile_id = $1 ORDER BY created_at DESC;`,
+      [nurseProfileId],
+    );
+    return res.rows.map((r: any) => ({
+      id: r.id,
+      nurseProfileId: r.nurse_profile_id,
+      documentCategory: r.document_category,
+      storageKey: r.storage_key,
+      originalFilename: r.original_filename,
+      mimeType: r.mime_type,
+      fileSizeBytes: parseInt(r.file_size_bytes, 10),
+      createdAt: new Date(r.created_at),
+    }));
+  }
+
+  async deleteDocument(id: string): Promise<boolean> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `DELETE FROM nurse_documents WHERE id = $1 RETURNING id;`,
+      [id],
+    );
+    return res.rows.length > 0;
+  }
+}
+
 export const postgresUserRepository = new PostgresUserRepository();
 export const postgresBookingRepository = new PostgresBookingRepository();
 export const postgresContactRepository = new PostgresContactRepository();
 export const postgresPermissionRepository = new PostgresPermissionRepository();
 export const postgresActivityLogRepository = new PostgresActivityLogRepository();
+export const postgresNurseProfileRepository = new PostgresNurseProfileRepository();

@@ -15,6 +15,9 @@ import {
 } from "./services/bookingApi";
 import { getMe, loginUser, logoutUser, registerUser, type AuthUser } from "./services/authApi";
 import { AdminPortal } from "./components/admin/AdminPortal";
+import { NursePortal } from "./components/nurse/NursePortal";
+import { PatientPortal } from "./components/patient/PatientPortal";
+import { NurseDirectory } from "./components/nurse/NurseDirectory";
 
 type IconName =
   | "heart"
@@ -378,7 +381,38 @@ export default function App() {
   const [myBookingsLoading, setMyBookingsLoading] = useState(false);
   const [myBookingsError, setMyBookingsError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
-  const [showAdminPortal, setShowAdminPortal] = useState(false);
+  const [activePortal, setActivePortal] = useState<"admin" | "employee" | "nurse" | "patient" | null>(null);
+  const [showNurseDirectory, setShowNurseDirectory] = useState(false);
+
+  // Helper to detect current target route from URL pathname or hash
+  function getRouteFromLocation(): "admin" | "employee" | "nurse" | "patient" | "nurses" | null {
+    const path = window.location.pathname.toLowerCase();
+    const hash = window.location.hash.toLowerCase();
+
+    if (path === "/admin" || hash === "#/admin") return "admin";
+    if (path === "/employee" || hash === "#/employee" || hash === "#/staff") return "employee";
+    if (path === "/nurse" || hash === "#/nurse") return "nurse";
+    if (path === "/patient" || hash === "#/patient" || hash === "#/dashboard") return "patient";
+    if (path === "/nurses" || hash === "#/nurses") return "nurses";
+    return null;
+  }
+
+  // Open the public Nurse Directory (/nurses)
+  function openNurseDirectory() {
+    setActivePortal(null);
+    setModal(null);
+    setShowNurseDirectory(true);
+    window.history.pushState(null, "", "/nurses");
+  }
+
+  // Close the public Nurse Directory and return to base site
+  function closeNurseDirectory() {
+    setShowNurseDirectory(false);
+    const target = getRouteFromLocation();
+    if (target === "nurses" || window.location.pathname === "/nurses" || window.location.hash === "#/nurses") {
+      window.history.pushState(null, "", "/");
+    }
+  }
 
   // Centralized Role-Based Dashboard Dispatcher
   function openRoleDashboard(userToRoute?: AuthUser | null) {
@@ -388,19 +422,31 @@ export default function App() {
       return;
     }
 
-    if (user.role === "ADMIN" || user.role === "EMPLOYEE") {
-      setModal(null);
-      setShowAdminPortal(true);
-      window.history.replaceState(null, "", user.role === "ADMIN" ? "#/admin" : "#/staff");
+    setModal(null);
+    setShowNurseDirectory(false);
+    if (user.role === "ADMIN") {
+      setActivePortal("admin");
+      window.history.replaceState(null, "", "/admin");
+    } else if (user.role === "EMPLOYEE") {
+      setActivePortal("employee");
+      window.history.replaceState(null, "", "/employee");
     } else if (user.role === "NURSE") {
-      setShowAdminPortal(false);
-      open({ type: "dashboard" });
-      window.history.replaceState(null, "", "#/nurse");
+      setActivePortal("nurse");
+      window.history.replaceState(null, "", "/nurse");
     } else {
       // Default: PATIENT
-      setShowAdminPortal(false);
-      open({ type: "dashboard" });
-      window.history.replaceState(null, "", "#/patient");
+      setActivePortal("patient");
+      window.history.replaceState(null, "", "/patient");
+    }
+  }
+
+  // Graceful close of any active full-page portal
+  function closePortal() {
+    setActivePortal(null);
+    setShowNurseDirectory(false);
+    const target = getRouteFromLocation();
+    if (target || window.location.hash.startsWith("#/")) {
+      window.history.replaceState(null, "", "/");
     }
   }
 
@@ -410,9 +456,11 @@ export default function App() {
     setSessionStatus("unauthenticated");
     logoutUser();
     setModal(null);
-    setShowAdminPortal(false);
-    if (window.location.hash.startsWith("#/")) {
-      window.history.replaceState(null, "", window.location.pathname);
+    setActivePortal(null);
+    setShowNurseDirectory(false);
+    const target = getRouteFromLocation();
+    if (target || window.location.hash.startsWith("#/")) {
+      window.history.replaceState(null, "", "/");
     }
   }
 
@@ -570,42 +618,72 @@ export default function App() {
   // Role-based Direct URL & Route Synchronization
   useEffect(() => {
     const handleRouteSync = () => {
-      const hash = window.location.hash;
-      if (!hash) return;
-
-      if (hash === "#/admin" || hash === "#/staff") {
-        if (!currentUser) {
-          if (sessionStatus === "unauthenticated") {
-            open({
-              type: "account",
-              mode: "signin",
-            });
-          }
-          return;
+      const targetRoute = getRouteFromLocation();
+      if (!targetRoute) {
+        setShowNurseDirectory(false);
+        if (window.location.pathname === "/" && !window.location.hash.startsWith("#/")) {
+          setActivePortal(null);
         }
-        if (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") {
+        return;
+      }
+
+      if (targetRoute === "nurses") {
+        setModal(null);
+        setActivePortal(null);
+        setShowNurseDirectory(true);
+        return;
+      }
+
+      setShowNurseDirectory(false);
+
+      if (!currentUser) {
+        if (sessionStatus === "unauthenticated") {
+          open({
+            type: "account",
+            mode: "signin",
+          });
+        }
+        return;
+      }
+
+      if (targetRoute === "admin") {
+        if (currentUser.role === "ADMIN") {
           setModal(null);
-          setShowAdminPortal(true);
+          setActivePortal("admin");
+        } else if (currentUser.role === "EMPLOYEE") {
+          setModal(null);
+          setActivePortal("employee");
+          window.history.replaceState(null, "", "/employee");
         } else {
+          setActivePortal(null);
           open({
             type: "unauthorized",
             message: t(
-              "Access Denied: Administrative or staff privileges are required to access this portal.",
-              "অননুমোদিত প্রবেশ: এই পোর্টাল ব্যবহারের জন্য প্রশাসনিক বা কর্মী অনুমতি প্রয়োজন।",
+              "Access Denied: Administrative privileges are required to access this portal.",
+              "অননুমোদিত প্রবেশ: এই পোর্টাল ব্যবহারের জন্য প্রশাসনিক অনুমতি প্রয়োজন।",
             ),
           });
         }
-      } else if (hash === "#/nurse") {
-        if (!currentUser) {
-          if (sessionStatus === "unauthenticated") {
-            open({ type: "account", mode: "signin" });
-          }
-          return;
-        }
-        if (currentUser.role === "NURSE" || currentUser.role === "ADMIN") {
-          setShowAdminPortal(false);
-          open({ type: "dashboard" });
+      } else if (targetRoute === "employee") {
+        if (currentUser.role === "EMPLOYEE" || currentUser.role === "ADMIN") {
+          setModal(null);
+          setActivePortal("employee");
         } else {
+          setActivePortal(null);
+          open({
+            type: "unauthorized",
+            message: t(
+              "Access Denied: Staff or administrative privileges are required to access this portal.",
+              "অননুমোদিত প্রবেশ: কর্মী বা প্রশাসনিক অনুমতি প্রয়োজন।",
+            ),
+          });
+        }
+      } else if (targetRoute === "nurse") {
+        if (currentUser.role === "NURSE" || currentUser.role === "ADMIN") {
+          setModal(null);
+          setActivePortal("nurse");
+        } else {
+          setActivePortal(null);
           open({
             type: "unauthorized",
             message: t(
@@ -614,28 +692,26 @@ export default function App() {
             ),
           });
         }
-      } else if (hash === "#/patient" || hash === "#/dashboard") {
-        if (!currentUser) {
-          if (sessionStatus === "unauthenticated") {
-            open({ type: "account", mode: "signin" });
-          }
-          return;
-        }
-        openRoleDashboard(currentUser);
+      } else if (targetRoute === "patient") {
+        setModal(null);
+        setActivePortal("patient");
       }
     };
 
     handleRouteSync();
+    window.addEventListener("popstate", handleRouteSync);
     window.addEventListener("hashchange", handleRouteSync);
-    return () => window.removeEventListener("hashchange", handleRouteSync);
+    return () => {
+      window.removeEventListener("popstate", handleRouteSync);
+      window.removeEventListener("hashchange", handleRouteSync);
+    };
   }, [currentUser, sessionStatus]);
 
-  // Guard: If Admin or Employee accidentally triggers modal.type === "dashboard", route to AdminPortal immediately
+  // Guard: If any user triggers modal.type === "dashboard", route to full-page portal immediately
   useEffect(() => {
-    if (modal?.type === "dashboard" && currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE")) {
+    if (modal?.type === "dashboard" && currentUser) {
       setModal(null);
-      setShowAdminPortal(true);
-      window.history.replaceState(null, "", currentUser.role === "ADMIN" ? "#/admin" : "#/staff");
+      openRoleDashboard(currentUser);
     }
   }, [modal, currentUser]);
 
@@ -771,7 +847,7 @@ export default function App() {
         }
 
         const result = await registerUser({
-          fullName: fullName || "Care Recipient",
+          fullName: fullName || (isNurse ? "Healthcare Professional" : "Care Recipient"),
           phone,
           email,
           password,
@@ -783,7 +859,13 @@ export default function App() {
           localStorage.setItem("apon-bond-user", JSON.stringify(result.user));
           localStorage.setItem("apon-bond-token", result.token);
         } catch {}
-        setSubmitted(true);
+
+        if (isNurse) {
+          setModal(null);
+          openRoleDashboard(result.user);
+        } else {
+          setSubmitted(true);
+        }
       } else {
         const identifier =
           ((formData.get("identifier") as string) || (formData.get("phone") as string))?.trim() || "";
@@ -833,17 +915,7 @@ export default function App() {
         } catch {}
 
         // Immediate Role-Based Dashboard Dispatch
-        if (result.user.role === "ADMIN" || result.user.role === "EMPLOYEE") {
-          setModal(null);
-          setShowAdminPortal(true);
-          window.history.replaceState(null, "", result.user.role === "ADMIN" ? "#/admin" : "#/staff");
-        } else if (result.user.role === "NURSE") {
-          open({ type: "dashboard" });
-          window.history.replaceState(null, "", "#/nurse");
-        } else {
-          open({ type: "dashboard" });
-          window.history.replaceState(null, "", "#/patient");
-        }
+        openRoleDashboard(result.user);
       }
     } catch (err: any) {
       setAuthError(
@@ -898,8 +970,8 @@ export default function App() {
                 : currentUser.role === "EMPLOYEE"
                   ? t("Staff Portal", "কর্মী পোর্টাল")
                   : currentUser.role === "NURSE"
-                    ? t("Nurse Care Schedule", "নার্স কেয়ার শিডিউল")
-                    : t("My Care Requests", "আমার সেবা"),
+                    ? t("Nurse Portal", "নার্স পোর্টাল")
+                    : t("Patient Portal", "পেশেন্ট পোর্টাল"),
             action: () => openRoleDashboard(currentUser),
           },
         ]
@@ -917,7 +989,7 @@ export default function App() {
     },
     {
       label: t("Nurse", "নার্স"),
-      action: () => open({ type: "account", mode: "signup", nurse: true }),
+      action: () => openNurseDirectory(),
     },
     { label: t("Service Category", "সেবার বিভাগ"), href: "#categories" },
     { label: t("Package Price", "প্যাকেজ মূল্য"), href: "#services" },
@@ -986,36 +1058,57 @@ export default function App() {
               <span className="utility-divider" />
               {currentUser ? (
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  {(currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
-                    <button
-                      onClick={() => openRoleDashboard(currentUser)}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        padding: "4px 10px",
-                        borderRadius: "6px",
-                        background: currentUser.role === "ADMIN" ? "#0D9488" : "#0284C7",
-                        color: "#ffffff",
-                        fontSize: "11.5px",
-                        fontWeight: 700,
-                        border: "none",
-                        cursor: "pointer",
-                      }}
-                      title={
+                  <button
+                    onClick={() => openRoleDashboard(currentUser)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      background:
                         currentUser.role === "ADMIN"
-                          ? t("Open Admin Management Portal", "অ্যাডমিন পোর্টাল খুলুন")
-                          : t("Open Staff Operations Portal", "কর্মী পোর্টাল খুলুন")
-                      }
-                    >
-                      <span>{currentUser.role === "ADMIN" ? "🛡️" : "💼"}</span>
-                      <span>
-                        {currentUser.role === "ADMIN"
-                          ? t("Admin Portal", "অ্যাডমিন")
-                          : t("Staff Portal", "কর্মী পোর্টাল")}
-                      </span>
-                    </button>
-                  )}
+                          ? "#0D9488"
+                          : currentUser.role === "EMPLOYEE"
+                            ? "#0284C7"
+                            : currentUser.role === "NURSE"
+                              ? "#16A34A"
+                              : "#4F46E5",
+                      color: "#ffffff",
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                    title={
+                      currentUser.role === "ADMIN"
+                        ? t("Open Admin Management Portal", "অ্যাডমিন পোর্টাল খুলুন")
+                        : currentUser.role === "EMPLOYEE"
+                          ? t("Open Staff Operations Portal", "কর্মী পোর্টাল খুলুন")
+                          : currentUser.role === "NURSE"
+                            ? t("Open Nurse Portal", "নার্স পোর্টাল খুলুন")
+                            : t("Open Patient Portal", "পেশেন্ট পোর্টাল খুলুন")
+                    }
+                  >
+                    <span>
+                      {currentUser.role === "ADMIN"
+                        ? "🛡️"
+                        : currentUser.role === "EMPLOYEE"
+                          ? "💼"
+                          : currentUser.role === "NURSE"
+                            ? "🩺"
+                            : "👤"}
+                    </span>
+                    <span>
+                      {currentUser.role === "ADMIN"
+                        ? t("Admin Portal", "অ্যাডমিন")
+                        : currentUser.role === "EMPLOYEE"
+                          ? t("Staff Portal", "কর্মী পোর্টাল")
+                          : currentUser.role === "NURSE"
+                            ? t("Nurse Portal", "নার্স পোর্টাল")
+                            : t("Patient Portal", "পেশেন্ট পোর্টাল")}
+                    </span>
+                  </button>
                   <button
                     className="login-link"
                     onClick={() => openRoleDashboard(currentUser)}
@@ -1025,8 +1118,8 @@ export default function App() {
                         : currentUser.role === "EMPLOYEE"
                           ? t("Open Staff Operations Dashboard", "কর্মী পোর্টাল খুলুন")
                           : currentUser.role === "NURSE"
-                            ? t("Open Nurse Care Dashboard", "নার্স কেয়ার ড্যাশবোর্ড দেখুন")
-                            : t("Open Patient Care Dashboard", "পেশেন্ট কেয়ার ড্যাশবোর্ড দেখুন")
+                            ? t("Open Nurse Care Dashboard", "নার্স ড্যাশবোর্ড দেখুন")
+                            : t("Open Patient Care Dashboard", "পেশেন্ট ড্যাশবোর্ড দেখুন")
                     }
                   >
                     <Icon name="user" size={14} />
@@ -1043,7 +1136,7 @@ export default function App() {
                               ? "#e0f2fe"
                               : currentUser.role === "NURSE"
                                 ? "#dcfce7"
-                                : "var(--tint-strong)",
+                                : "#e0e7ff",
                         color:
                           currentUser.role === "ADMIN"
                             ? "#0f766e"
@@ -1051,7 +1144,7 @@ export default function App() {
                               ? "#0369a1"
                               : currentUser.role === "NURSE"
                                 ? "#15803d"
-                                : "var(--accent)",
+                                : "#4338ca",
                         fontWeight: 700,
                         textTransform: "uppercase",
                       }}
@@ -1742,8 +1835,8 @@ export default function App() {
                       : currentUser.role === "EMPLOYEE"
                         ? t("Go to Staff Portal", "কর্মী পোর্টালে যান")
                         : currentUser.role === "NURSE"
-                          ? t("Go to Nurse Schedule", "নার্স শিডিউলে যান")
-                          : t("Go to Patient Dashboard", "পেশেন্ট ড্যাশবোর্ডে যান")}
+                          ? t("Go to Nurse Portal", "নার্স পোর্টালে যান")
+                          : t("Go to Patient Portal", "পেশেন্ট পোর্টালে যান")}
                   </button>
                 )}
                 <button
@@ -1751,8 +1844,8 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setModal(null);
-                    if (window.location.hash.startsWith("#/")) {
-                      window.history.replaceState(null, "", window.location.pathname);
+                    if (window.location.hash.startsWith("#/") || window.location.pathname !== "/") {
+                      window.history.replaceState(null, "", "/");
                     }
                   }}
                 >
@@ -2974,8 +3067,8 @@ export default function App() {
                         : currentUser.role === "EMPLOYEE"
                           ? t("Open Staff Portal", "কর্মী পোর্টাল খুলুন")
                           : currentUser.role === "NURSE"
-                            ? t("Open Nurse Schedule", "নার্স শিডিউল খুলুন")
-                            : t("View in Dashboard", "ড্যাশবোর্ডে দেখুন")}
+                            ? t("Open Nurse Portal", "নার্স পোর্টাল খুলুন")
+                            : t("Open Patient Portal", "পেশেন্ট পোর্টাল খুলুন")}
                     </button>
                   )}
                   {!currentUser && modal.type === "booking" && confirmedBooking && (
@@ -3023,15 +3116,20 @@ export default function App() {
                         "Tell us a little about the support your family needs.",
                         "আপনার পরিবারের প্রয়োজনীয় সেবা সম্পর্কে একটু জানান।",
                       )
-                    : modal.nurse
+                    : modal.mode === "signin"
                       ? t(
-                          "Bring your skills and compassion to families who need you.",
-                          "আপনার দক্ষতা ও মমতা পৌঁছে দিন প্রয়োজনের পরিবারে।",
+                          "Sign in to access your Patient, Nurse, Staff, or Admin portal.",
+                          "আপনার পেশেন্ট, নার্স, কর্মী বা অ্যাডমিন পোর্টালে প্রবেশ করুন।",
                         )
-                      : t(
-                          "A little closer to the care your family deserves.",
-                          "আপনার পরিবারের প্রাপ্য যত্নের আরও কাছে।",
-                        )}
+                      : modal.nurse
+                        ? t(
+                            "Bring your skills and compassion to families who need you.",
+                            "আপনার দক্ষতা ও মমতা পৌঁছে দিন প্রয়োজনের পরিবারে।",
+                          )
+                        : t(
+                            "A little closer to the care your family deserves.",
+                            "আপনার পরিবারের প্রাপ্য যত্নের আরও কাছে।",
+                          )}
                 </p>
 
                 {(bookingError || authError) && (
@@ -3194,16 +3292,41 @@ export default function App() {
         </Modal>
       )}
 
-      {showAdminPortal && currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
+      {activePortal && (activePortal === "admin" || activePortal === "employee") && currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
         <AdminPortal
           currentUser={currentUser}
-          onClose={() => {
-            setShowAdminPortal(false);
-            if (window.location.hash === "#/admin" || window.location.hash === "#/staff") {
-              window.history.replaceState(null, "", window.location.pathname);
-            }
+          onClose={closePortal}
+          lang={lang}
+        />
+      )}
+
+      {activePortal === "nurse" && currentUser && (currentUser.role === "NURSE" || currentUser.role === "ADMIN") && (
+        <NursePortal
+          currentUser={currentUser}
+          onClose={closePortal}
+          onLogout={handleLogout}
+          lang={lang}
+        />
+      )}
+
+      {activePortal === "patient" && currentUser && (
+        <PatientPortal
+          currentUser={currentUser}
+          onClose={closePortal}
+          onLogout={handleLogout}
+          onBookNewCare={() => {
+            closePortal();
+            open({ type: "booking" });
           }}
           lang={lang}
+        />
+      )}
+
+      {showNurseDirectory && (
+        <NurseDirectory
+          onClose={closeNurseDirectory}
+          lang={lang}
+          onToggleLang={() => setLang(lang === "en" ? "bn" : "en")}
         />
       )}
     </>
