@@ -1,4 +1,4 @@
-import { bookingRepository, serviceRepository } from "../repositories/index.js";
+import { activityLogRepository, bookingRepository, serviceRepository } from "../repositories/index.js";
 import type { Booking } from "../repositories/types.js";
 
 export interface CreateBookingDTO {
@@ -62,8 +62,120 @@ export class BookingService {
     return bookingRepository.listByUserId(userId);
   }
 
+  async getBookingsByNurseId(nurseId: string): Promise<Booking[]> {
+    if (bookingRepository.listByNurseId) {
+      return bookingRepository.listByNurseId(nurseId);
+    }
+    const all = await bookingRepository.listAll();
+    return all.filter((b) => b.assignedNurseId === nurseId);
+  }
+
   async getAllBookings(): Promise<Booking[]> {
     return bookingRepository.listAll();
+  }
+
+  async updateCareRecord(
+    id: string,
+    data: {
+      status?: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
+      assignedNurseId?: string | null;
+      assignedNurseName?: string | null;
+      assignedEmployeeId?: string | null;
+      assignedEmployeeName?: string | null;
+      careNotes?: string | null;
+      updatedBy?: string | null;
+    },
+  ): Promise<Booking | null> {
+    if (bookingRepository.updateCareRecord) {
+      return bookingRepository.updateCareRecord(id, data);
+    }
+    return bookingRepository.updateStatus(
+      id,
+      data.status as any,
+      data.assignedNurseId,
+      data.assignedNurseName,
+      data.assignedEmployeeId,
+      data.assignedEmployeeName,
+      data.careNotes,
+      data.updatedBy,
+    );
+  }
+
+  async cancelBookingByPatient(
+    bookingId: string,
+    userId: string,
+    reason?: string,
+    userIdentifier?: string,
+  ): Promise<Booking> {
+    const booking = await bookingRepository.findById(bookingId);
+    if (!booking) {
+      const error: any = new Error("Booking not found.");
+      error.status = 404;
+      throw error;
+    }
+
+    // Ownership validation (prevent IDOR)
+    if (!booking.userId || booking.userId !== userId) {
+      const error: any = new Error("Forbidden: You are not authorized to cancel this booking.");
+      error.status = 403;
+      throw error;
+    }
+
+    // Eligibility check: Only PENDING bookings can be cancelled by patients
+    if (booking.status === "CANCELLED") {
+      const error: any = new Error("This booking has already been cancelled.");
+      error.status = 400;
+      throw error;
+    }
+
+    if (booking.status === "CONFIRMED") {
+      const error: any = new Error(
+        "Confirmed bookings cannot be cancelled online. Please contact our 24/7 care desk for assistance.",
+      );
+      error.status = 400;
+      throw error;
+    }
+
+    if (booking.status === "COMPLETED") {
+      const error: any = new Error("Completed service requests cannot be cancelled.");
+      error.status = 400;
+      throw error;
+    }
+
+    if (booking.status !== "PENDING") {
+      const error: any = new Error("Only pending care requests can be cancelled.");
+      error.status = 400;
+      throw error;
+    }
+
+    const updaterIdentifier = userIdentifier || "Patient";
+
+    const updated = await bookingRepository.updateCareRecord(bookingId, {
+      status: "CANCELLED",
+      updatedBy: updaterIdentifier,
+    });
+
+    if (!updated) {
+      const error: any = new Error("Failed to cancel booking.");
+      error.status = 500;
+      throw error;
+    }
+
+    // Tamper-evident Audit Logging
+    await activityLogRepository.create({
+      actorId: userId,
+      actorName: updaterIdentifier,
+      action: "BOOKING_CANCELLED_BY_PATIENT",
+      targetType: "BOOKING",
+      targetId: bookingId,
+      details: {
+        referenceCode: booking.referenceCode,
+        previousStatus: booking.status,
+        reason: reason || "Cancelled by patient via dashboard",
+      },
+    }).catch(() => {});
+
+    return updated;
   }
 }
 

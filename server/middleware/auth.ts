@@ -183,6 +183,22 @@ export function requirePermission(...requiredPermissions: Permission[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // 1. Ensure user is authenticated
     if (!req.user || !req.user.id) {
+      const configuredAdminKey = env.ADMIN_KEY?.trim();
+      const providedKey = req.headers["x-admin-key"];
+      if (
+        configuredAdminKey &&
+        typeof providedKey === "string" &&
+        providedKey.trim().length > 0 &&
+        providedKey.trim() === configuredAdminKey
+      ) {
+        req.user = {
+          id: "admin_service_key",
+          role: "ADMIN",
+          permissions: [...ALL_PERMISSIONS],
+        };
+        return next();
+      }
+
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.slice(7).trim();
@@ -245,6 +261,103 @@ export function requirePermission(...requiredPermissions: Permission[]) {
       res.status(403).json({
         success: false,
         message: `Forbidden: Missing required permission(s): ${missingPermissions.join(", ")}.`,
+      });
+      return;
+    }
+
+    next();
+  };
+}
+
+/**
+ * Middleware requiring at least ONE of the specified permissions.
+ * Standard deny-by-default behavior:
+ * - Admin has full authority.
+ * - Employees must have at least one of the listed permissions.
+ * - Deactivated accounts are rejected.
+ */
+export function requireAnyPermission(...allowedPermissions: Permission[]) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    // 1. Ensure user is authenticated
+    if (!req.user || !req.user.id) {
+      const configuredAdminKey = env.ADMIN_KEY?.trim();
+      const providedKey = req.headers["x-admin-key"];
+      if (
+        configuredAdminKey &&
+        typeof providedKey === "string" &&
+        providedKey.trim().length > 0 &&
+        providedKey.trim() === configuredAdminKey
+      ) {
+        req.user = {
+          id: "admin_service_key",
+          role: "ADMIN",
+          permissions: [...ALL_PERMISSIONS],
+        };
+        return next();
+      }
+
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        const token = authHeader.slice(7).trim();
+        try {
+          const decoded = jwt.verify(token, env.JWT_SECRET) as any;
+          if (decoded && decoded.sub) {
+            req.user = {
+              id: decoded.sub,
+              role: decoded.role,
+              phone: decoded.phone,
+              email: decoded.email,
+            };
+          }
+        } catch {
+          // Token invalid or expired
+        }
+      }
+    }
+
+    if (!req.user || !req.user.id) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required: Please log in to access this resource.",
+      });
+      return;
+    }
+
+    // 2. ADMIN possesses full system authority
+    if (req.user.role === "ADMIN") {
+      req.user.permissions = [...ALL_PERMISSIONS];
+      return next();
+    }
+
+    // 3. Deny non-EMPLOYEE roles by default
+    if (req.user.role !== "EMPLOYEE") {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: Access restricted to authorized personnel.",
+      });
+      return;
+    }
+
+    // 4. Verify account is still active
+    const user = await userRepository.findById(req.user.id);
+    if (!user || user.isActive === false) {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: User account is deactivated or no longer exists.",
+      });
+      return;
+    }
+
+    // 5. Fetch granted permissions
+    const grantedPermissions = await permissionRepository.getUserPermissions(req.user.id);
+    req.user.permissions = grantedPermissions;
+
+    // 6. Deny by default: check if user possesses ANY of the allowed permissions
+    const hasAny = allowedPermissions.some((p) => grantedPermissions.includes(p));
+    if (!hasAny) {
+      res.status(403).json({
+        success: false,
+        message: `Forbidden: Missing required permission. Requires at least one of: ${allowedPermissions.join(", ")}.`,
       });
       return;
     }

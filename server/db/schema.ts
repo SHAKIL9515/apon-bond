@@ -138,6 +138,41 @@ export async function initializeDatabase(): Promise<boolean> {
         ) THEN
           ALTER TABLE bookings ADD COLUMN assigned_nurse_name VARCHAR(120);
         END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'assigned_employee_id'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN assigned_employee_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'assigned_employee_name'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN assigned_employee_name VARCHAR(120);
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'care_notes'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN care_notes TEXT;
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'updated_by'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN updated_by VARCHAR(120);
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'bookings' AND column_name = 'updated_at'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN updated_at TIMESTAMPTZ DEFAULT NOW();
+        END IF;
       END $$;
     `);
 

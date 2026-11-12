@@ -83,6 +83,12 @@ class InMemoryBookingRepository implements IBookingRepository {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
+  async listByNurseId(nurseId: string): Promise<Booking[]> {
+    return this.bookings
+      .filter((b) => b.assignedNurseId === nurseId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
   async listAll(): Promise<Booking[]> {
     return [...this.bookings];
   }
@@ -96,13 +102,46 @@ class InMemoryBookingRepository implements IBookingRepository {
     status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED",
     assignedNurseId?: string | null,
     assignedNurseName?: string | null,
+    assignedEmployeeId?: string | null,
+    assignedEmployeeName?: string | null,
+    careNotes?: string | null,
+    updatedBy?: string | null,
   ): Promise<Booking | null> {
     const booking = this.bookings.find((b) => b.id === id);
     if (!booking) return null;
-    booking.status = status;
+    if (status !== undefined) booking.status = status;
     if (assignedNurseId !== undefined) booking.assignedNurseId = assignedNurseId;
     if (assignedNurseName !== undefined) booking.assignedNurseName = assignedNurseName;
+    if (assignedEmployeeId !== undefined) booking.assignedEmployeeId = assignedEmployeeId;
+    if (assignedEmployeeName !== undefined) booking.assignedEmployeeName = assignedEmployeeName;
+    if (careNotes !== undefined) booking.careNotes = careNotes;
+    if (updatedBy !== undefined) booking.updatedBy = updatedBy;
+    booking.updatedAt = new Date();
     return booking;
+  }
+
+  async updateCareRecord(
+    id: string,
+    data: {
+      status?: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
+      assignedNurseId?: string | null;
+      assignedNurseName?: string | null;
+      assignedEmployeeId?: string | null;
+      assignedEmployeeName?: string | null;
+      careNotes?: string | null;
+      updatedBy?: string | null;
+    },
+  ): Promise<Booking | null> {
+    return this.updateStatus(
+      id,
+      data.status as any,
+      data.assignedNurseId,
+      data.assignedNurseName,
+      data.assignedEmployeeId,
+      data.assignedEmployeeName,
+      data.careNotes,
+      data.updatedBy,
+    );
   }
 }
 

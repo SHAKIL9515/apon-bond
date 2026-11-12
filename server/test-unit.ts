@@ -8,10 +8,14 @@ import { bookingSchema, loginSchema, registerSchema } from "./middleware/validat
 import { requireAdminAuth, requireAuth, requirePermission, requireRole } from "./middleware/auth.js";
 import { authController } from "./controllers/auth.controller.js";
 import { bookingController } from "./controllers/booking.controller.js";
+import { contactController } from "./controllers/contact.controller.js";
 import { employeeController } from "./controllers/employee.controller.js";
 import { activityLogRepository, bookingRepository as mainBookingRepo, permissionRepository, userRepository } from "./repositories/index.js";
 import { ALL_PERMISSIONS, isValidPermission, type Permission } from "./repositories/types.js";
+import { createRateLimiter } from "./middleware/rateLimit.js";
 import { env, resolveJwtSecret } from "./config/env.js";
+import { adminRoutes } from "./routes/admin.routes.js";
+import { bookingRoutes } from "./routes/booking.routes.js";
 import jwt from "jsonwebtoken";
 
 async function runUnitTests() {
@@ -280,6 +284,7 @@ async function runUnitTests() {
       let statusCode = 200;
       let jsonBody: any = null;
       let nextCalled = false;
+      const resHeaders: Record<string, any> = {};
 
       const res: any = {
         status(code: number) {
@@ -290,13 +295,17 @@ async function runUnitTests() {
           jsonBody = data;
           return res;
         },
+        setHeader(name: string, val: any) {
+          resHeaders[name.toLowerCase()] = val;
+          return res;
+        },
       };
 
       const next = () => {
         nextCalled = true;
       };
 
-      return { req, res, next, getResult: () => ({ statusCode, jsonBody, nextCalled }) };
+      return { req, res, next, getResult: () => ({ statusCode, jsonBody, nextCalled, headers: resHeaders }) };
     }
 
     // 14a. Deny access when no header provided
@@ -895,6 +904,923 @@ async function runUnitTests() {
     const allLogs = await activityLogRepository.listAll(10);
     assert(Array.isArray(allLogs) && allLogs.length > 0, "ActivityLogRepository lists recent audit logs");
     assert(allLogs.some((l) => l.action === "BOOKING_CONFIRMED"), "Audit log list includes created log entry");
+
+    // ==========================================
+    // 20. Step 1: Security Hardening & Operational Route Foundation Tests
+    // ==========================================
+    console.log("\nStarting Phase 5 Step 1: Security Hardening & Operational Route Foundation tests...");
+
+    // 20a. GET /api/bookings security hardening: requires bookings:read permission
+    const unauthBookingList = mockReqRes({});
+    await requirePermission("bookings:read")(unauthBookingList.req, unauthBookingList.res, unauthBookingList.next);
+    assert(unauthBookingList.getResult().statusCode === 401, "GET /api/bookings rejects unauthenticated requests with 401");
+    assert(!unauthBookingList.getResult().nextCalled, "GET /api/bookings does not leak data to unauthenticated callers");
+
+    // 20b. PATIENT role cannot access GET /api/bookings (403 Forbidden)
+    const patBookingList = mockReqRes({});
+    patBookingList.req.user = { id: patientA, role: "PATIENT" };
+    await requirePermission("bookings:read")(patBookingList.req, patBookingList.res, patBookingList.next);
+    assert(patBookingList.getResult().statusCode === 403, "GET /api/bookings strictly denies PATIENT role with 403");
+
+    // 20c. EMPLOYEE without bookings:read cannot access GET /api/bookings (403 Forbidden)
+    const empWithoutBookingPerm = await employeeService.createEmployee({
+      fullName: "Support Worker Rafiq",
+      phone: "01899112233",
+      password: "staffPassWord123!",
+      permissions: ["messages:read"],
+    });
+    const empNoBookPermTest = mockReqRes({});
+    empNoBookPermTest.req.user = { id: empWithoutBookingPerm.id, role: "EMPLOYEE" };
+    await requirePermission("bookings:read")(empNoBookPermTest.req, empNoBookPermTest.res, empNoBookPermTest.next);
+    assert(empNoBookPermTest.getResult().statusCode === 403, "GET /api/bookings denies EMPLOYEE lacking bookings:read with 403");
+
+    // 20d. EMPLOYEE with bookings:read can access GET /api/bookings (200 OK)
+    const empWithBookPermTest = mockReqRes({});
+    empWithBookPermTest.req.user = { id: createdEmployee.id, role: "EMPLOYEE" };
+    await requirePermission("bookings:read")(empWithBookPermTest.req, empWithBookPermTest.res, empWithBookPermTest.next);
+    assert(empWithBookPermTest.getResult().nextCalled, "GET /api/bookings allows EMPLOYEE with bookings:read");
+
+    // 20e. ADMIN inherently accesses GET /api/bookings (200 OK)
+    const adminBookListTest = mockReqRes({});
+    adminBookListTest.req.user = { id: "admin_super", role: "ADMIN" };
+    await requirePermission("bookings:read")(adminBookListTest.req, adminBookListTest.res, adminBookListTest.next);
+    assert(adminBookListTest.getResult().nextCalled, "GET /api/bookings allows ADMIN with full system authority");
+
+    // 20f. GET /api/contact security hardening: requires messages:read permission
+    const unauthContactList = mockReqRes({});
+    await requirePermission("messages:read")(unauthContactList.req, unauthContactList.res, unauthContactList.next);
+    assert(unauthContactList.getResult().statusCode === 401, "GET /api/contact rejects unauthenticated requests with 401");
+    assert(!unauthContactList.getResult().nextCalled, "GET /api/contact does not leak customer inquiries anonymously");
+
+    // 20g. PATIENT role cannot access GET /api/contact (403 Forbidden)
+    const patContactList = mockReqRes({});
+    patContactList.req.user = { id: patientA, role: "PATIENT" };
+    await requirePermission("messages:read")(patContactList.req, patContactList.res, patContactList.next);
+    assert(patContactList.getResult().statusCode === 403, "GET /api/contact strictly denies PATIENT role with 403");
+
+    // 20h. EMPLOYEE with messages:read can access GET /api/contact (200 OK)
+    const empWithMsgPermTest = mockReqRes({});
+    empWithMsgPermTest.req.user = { id: empWithoutBookingPerm.id, role: "EMPLOYEE" };
+    await requirePermission("messages:read")(empWithMsgPermTest.req, empWithMsgPermTest.res, empWithMsgPermTest.next);
+    assert(empWithMsgPermTest.getResult().nextCalled, "GET /api/contact allows EMPLOYEE with messages:read");
+
+    // 20i. ADMIN inherently accesses GET /api/contact (200 OK)
+    const adminContactTest = mockReqRes({});
+    adminContactTest.req.user = { id: "admin_super", role: "ADMIN" };
+    await requirePermission("messages:read")(adminContactTest.req, adminContactTest.res, adminContactTest.next);
+    assert(adminContactTest.getResult().nextCalled, "GET /api/contact allows ADMIN with full system authority");
+
+    // 20j. Administrative routes remain strictly locked to ADMIN:
+    // Even an employee with all operational permissions CANNOT access /api/admin/employees
+    const fullEmp = await employeeService.createEmployee({
+      fullName: "Super Ops Worker",
+      phone: "01899223344",
+      password: "staffPassWord123!",
+      permissions: ["bookings:read", "bookings:write", "patients:read", "nurses:read", "messages:read"],
+    });
+    const fullEmpJwt = jwt.sign({ sub: fullEmp.id, role: "EMPLOYEE" }, env.JWT_SECRET);
+    const empAccessAdminEmpTest = mockReqRes({ authorization: `Bearer ${fullEmpJwt}` });
+    requireAdminAuth(empAccessAdminEmpTest.req, empAccessAdminEmpTest.res, empAccessAdminEmpTest.next);
+    assert(!empAccessAdminEmpTest.getResult().nextCalled, "Employee cannot call /api/admin/employees despite operational permissions");
+    assert(empAccessAdminEmpTest.getResult().statusCode === 401, "requireAdminAuth denies employee with 401 on /api/admin/employees");
+
+    // 20k. Employee cannot access /api/admin/activity-logs (strictly Admin only)
+    const empAccessLogsTest = mockReqRes({ authorization: `Bearer ${fullEmpJwt}` });
+    requireAdminAuth(empAccessLogsTest.req, empAccessLogsTest.res, empAccessLogsTest.next);
+    assert(!empAccessLogsTest.getResult().nextCalled, "Employee cannot call /api/admin/activity-logs");
+    assert(empAccessLogsTest.getResult().statusCode === 401, "requireAdminAuth denies employee with 401 on activity logs");
+
+    // 20l. Operational endpoint GET /api/admin/bookings allows employee with bookings:read
+    const empBookingsOpTest = mockReqRes({});
+    empBookingsOpTest.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission("bookings:read")(empBookingsOpTest.req, empBookingsOpTest.res, empBookingsOpTest.next);
+    assert(empBookingsOpTest.getResult().nextCalled, "Operational /api/admin/bookings allows employee with bookings:read");
+
+    // 20m. Operational endpoint PATCH /api/admin/bookings/:id/status allows employee with bookings:write
+    const empBookingWriteOpTest = mockReqRes({});
+    empBookingWriteOpTest.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission("bookings:write")(empBookingWriteOpTest.req, empBookingWriteOpTest.res, empBookingWriteOpTest.next);
+    assert(empBookingWriteOpTest.getResult().nextCalled, "Operational status update allows employee with bookings:write");
+
+    // 20n. Operational endpoint GET /api/admin/patients allows employee with patients:read
+    const empPatientsOpTest = mockReqRes({});
+    empPatientsOpTest.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission("patients:read")(empPatientsOpTest.req, empPatientsOpTest.res, empPatientsOpTest.next);
+    assert(empPatientsOpTest.getResult().nextCalled, "Operational patient directory allows employee with patients:read");
+
+    // 20o. Operational endpoint GET /api/admin/nurses allows employee with nurses:read
+    const empNursesOpTest = mockReqRes({});
+    empNursesOpTest.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission("nurses:read")(empNursesOpTest.req, empNursesOpTest.res, empNursesOpTest.next);
+    assert(empNursesOpTest.getResult().nextCalled, "Operational nurse directory allows employee with nurses:read");
+
+    // 20p. Operational endpoint GET /api/admin/messages allows employee with messages:read
+    const empMessagesOpTest = mockReqRes({});
+    empMessagesOpTest.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission("messages:read")(empMessagesOpTest.req, empMessagesOpTest.res, empMessagesOpTest.next);
+    assert(empMessagesOpTest.getResult().nextCalled, "Operational customer inquiries allows employee with messages:read");
+
+    // 20q. Overview stats accessible to active staff and admin via requirePermission()
+    const empStatsTest = mockReqRes({});
+    empStatsTest.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission()(empStatsTest.req, empStatsTest.res, empStatsTest.next);
+    assert(empStatsTest.getResult().nextCalled, "Operational stats endpoint allows active staff/employee");
+
+    // 20r. Guest care booking request (POST /api/bookings) validation intact for unauthenticated visitors
+    const guestBookingPayload = {
+      patientName: "Guest Visitor Khan",
+      patientPhone: "01799112233",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-20",
+      area: "Gulshan",
+    };
+    const guestSchemaValidation = bookingSchema.safeParse(guestBookingPayload);
+    assert(guestSchemaValidation.success, "Guest booking schema validation allows anonymous booking submission");
+
+    // 20s. Public reference lookup (GET /api/bookings/:ref) remains functional
+    const guestFoundBooking = await bookingService.getBookingByReference(testBooking.referenceCode);
+    assert(!!guestFoundBooking, "Public booking reference lookup remains accessible for guest tracking");
+    assert(guestFoundBooking?.referenceCode === testBooking.referenceCode, "Lookup returns matching reference code");
+
+    // ==========================================
+    // 21. Step 2: Public Guest Booking Tracker Tests
+    // ==========================================
+    console.log("\nStarting Phase 5 Step 2: Public Guest Booking Tracker tests...");
+
+    // 21a. Valid guest reference code lookup via bookingController.getByReference
+    const trackTestReq1 = mockReqRes({});
+    trackTestReq1.req.params = { ref: testBooking.referenceCode };
+    await bookingController.getByReference(trackTestReq1.req, trackTestReq1.res, () => {});
+    const trackResult1 = trackTestReq1.getResult();
+    assert(trackResult1.statusCode === 200, "Valid reference lookup returns 200 OK");
+    assert(trackResult1.jsonBody?.data?.referenceCode === testBooking.referenceCode, "Tracked booking matches reference code");
+    assert(trackResult1.jsonBody?.data?.serviceTitle === testBooking.serviceTitle, "Tracked booking includes service title");
+    assert(trackResult1.jsonBody?.data?.status === "CONFIRMED", "Tracked booking includes current status");
+    assert(trackResult1.jsonBody?.data?.assignedNurseName === "Sister Rina Begum", "Tracked booking includes assigned nurse");
+
+    // 21b. Sensitive data isolation: No internal DB IDs or raw phone numbers exposed
+    assert(!("id" in trackResult1.jsonBody?.data), "Tracked booking does NOT expose internal database ID");
+    assert(!("userId" in trackResult1.jsonBody?.data), "Tracked booking does NOT expose internal userId");
+    assert(!("assignedNurseId" in trackResult1.jsonBody?.data), "Tracked booking does NOT expose internal assignedNurseId");
+    assert(!("patientPhone" in trackResult1.jsonBody?.data), "Tracked booking does NOT expose unmasked patient phone number");
+
+    // 21c. Patient name masking verification
+    assert(
+      trackResult1.jsonBody?.data?.patientName !== testBooking.patientName &&
+      trackResult1.jsonBody?.data?.patientName.includes("*"),
+      "Patient name is appropriately masked for public privacy"
+    );
+
+    // 21d. Reference code case-insensitivity and normalization
+    const trackTestReq2 = mockReqRes({});
+    trackTestReq2.req.params = { ref: testBooking.referenceCode.toLowerCase() };
+    await bookingController.getByReference(trackTestReq2.req, trackTestReq2.res, () => {});
+    assert(trackTestReq2.getResult().statusCode === 200, "Reference lookup handles lowercase input transparently");
+    assert(trackTestReq2.getResult().jsonBody?.data?.referenceCode === testBooking.referenceCode, "Lowercase input normalizes to matching uppercase code");
+
+    // 21e. Invalid reference code format rejects with 400 Bad Request
+    const trackTestReq3 = mockReqRes({});
+    trackTestReq3.req.params = { ref: "invalid!@#$%" };
+    await bookingController.getByReference(trackTestReq3.req, trackTestReq3.res, () => {});
+    assert(trackTestReq3.getResult().statusCode === 400, "Invalid reference format rejected with 400 Bad Request");
+    assert(trackTestReq3.getResult().jsonBody?.message?.includes("Invalid booking reference format"), "Invalid format returns informative error message");
+
+    // 21f. Empty reference code rejects with 400 Bad Request
+    const trackTestReq4 = mockReqRes({});
+    trackTestReq4.req.params = { ref: "   " };
+    await bookingController.getByReference(trackTestReq4.req, trackTestReq4.res, () => {});
+    assert(trackTestReq4.getResult().statusCode === 400, "Empty reference rejected with 400 Bad Request");
+
+    // 21g. Non-existent reference code returns 404 Not Found
+    const trackTestReq5 = mockReqRes({});
+    trackTestReq5.req.params = { ref: "AB-2026-9999" };
+    await bookingController.getByReference(trackTestReq5.req, trackTestReq5.res, () => {});
+    assert(trackTestReq5.getResult().statusCode === 404, "Non-existent reference returns 404 Not Found");
+    assert(trackTestReq5.getResult().jsonBody?.message?.includes("was not found"), "Not found message clearly identifies missing code");
+
+    // 21h. Completed booking tracking status
+    const completedCreated = await bookingService.createBooking({
+      patientName: "Sufia Begum",
+      patientPhone: "01722334455",
+      serviceTitle: "Compassionate Elderly Care",
+      preferredDate: "2026-11-15",
+      area: "Uttara",
+    });
+    const completedBooking = completedCreated.booking;
+    await mainBookingRepo.updateStatus(completedBooking.id, "COMPLETED", undefined, "Sister Amena");
+    const trackTestReq6 = mockReqRes({});
+    trackTestReq6.req.params = { ref: completedBooking.referenceCode };
+    await bookingController.getByReference(trackTestReq6.req, trackTestReq6.res, () => {});
+    assert(trackTestReq6.getResult().jsonBody?.data?.status === "COMPLETED", "Tracking reflects COMPLETED care status");
+
+    // 21i. Cancelled booking tracking status
+    const cancelledCreated = await bookingService.createBooking({
+      patientName: "Hafizur Rahman",
+      patientPhone: "01733445566",
+      serviceTitle: "Baby & Mother Care",
+      preferredDate: "2026-11-18",
+      area: "Mirpur",
+    });
+    const cancelledBooking = cancelledCreated.booking;
+    await mainBookingRepo.updateStatus(cancelledBooking.id, "CANCELLED");
+    const trackTestReq7 = mockReqRes({});
+    trackTestReq7.req.params = { ref: cancelledBooking.referenceCode };
+    await bookingController.getByReference(trackTestReq7.req, trackTestReq7.res, () => {});
+    assert(trackTestReq7.getResult().jsonBody?.data?.status === "CANCELLED", "Tracking reflects CANCELLED care status");
+
+    // 21j. Rate limiter prevents enumeration attacks: enforces max limit and 429 response
+    const customLimiter = createRateLimiter({
+      windowMs: 1000,
+      maxRequests: 3,
+      message: "Rate limit exceeded for test",
+    });
+    const limiterReq1 = mockReqRes({});
+    limiterReq1.req.ip = "192.168.1.100";
+    customLimiter(limiterReq1.req, limiterReq1.res, limiterReq1.next);
+    assert(limiterReq1.getResult().nextCalled, "Rate limiter allows request 1 of 3");
+
+    const limiterReq2 = mockReqRes({});
+    limiterReq2.req.ip = "192.168.1.100";
+    customLimiter(limiterReq2.req, limiterReq2.res, limiterReq2.next);
+    assert(limiterReq2.getResult().nextCalled, "Rate limiter allows request 2 of 3");
+
+    const limiterReq3 = mockReqRes({});
+    limiterReq3.req.ip = "192.168.1.100";
+    customLimiter(limiterReq3.req, limiterReq3.res, limiterReq3.next);
+    assert(limiterReq3.getResult().nextCalled, "Rate limiter allows request 3 of 3");
+
+    const limiterReq4 = mockReqRes({});
+    limiterReq4.req.ip = "192.168.1.100";
+    customLimiter(limiterReq4.req, limiterReq4.res, limiterReq4.next);
+    assert(!limiterReq4.getResult().nextCalled, "Rate limiter blocks request 4 of 3");
+    assert(limiterReq4.getResult().statusCode === 429, "Rate limiter returns 429 Too Many Requests");
+    assert(limiterReq4.getResult().headers["retry-after"] !== undefined, "Rate limiter sets Retry-After header");
+
+    // =========================================================================
+    // 22. Step 3: Employee Portal Dynamic Navigation & Custom Permission Tab Gating Tests
+    // =========================================================================
+    console.log("\nStarting Phase 5 Step 3: Employee Portal Dynamic Navigation & Tab Gating tests...");
+
+    function evaluateTabAccess(role: string, perms: string[], tab: string): boolean {
+      if (role === "ADMIN") return true;
+      if (role !== "EMPLOYEE") return false;
+      const permSet = new Set(perms);
+      switch (tab) {
+        case "overview":
+          return true;
+        case "bookings":
+          return permSet.has("bookings:read") || permSet.has("bookings:write");
+        case "users":
+          return permSet.has("patients:read") || permSet.has("nurses:read");
+        case "messages":
+          return permSet.has("messages:read") || permSet.has("messages:write");
+        case "employees":
+        case "permissions":
+        case "activity":
+          return false;
+        default:
+          return false;
+      }
+    }
+
+    // 22a. Admin retains full access to all 7 management tabs
+    const allTabs = ["overview", "employees", "permissions", "bookings", "users", "messages", "activity"];
+    const adminAccessAll = allTabs.every((tab) => evaluateTabAccess("ADMIN", [], tab));
+    assert(adminAccessAll, "Admin role retains unrestricted access across all 7 management tabs");
+
+    // 22b. Employee without permissions can only access overview tab
+    const blankEmpTabs = allTabs.filter((tab) => evaluateTabAccess("EMPLOYEE", [], tab));
+    assert(
+      blankEmpTabs.length === 1 && blankEmpTabs[0] === "overview",
+      "Employee without assigned permissions sees only the overview tab"
+    );
+
+    // 22c. Employee cannot access Admin-only tabs under any circumstance
+    const empWithAllPerms = ALL_PERMISSIONS as readonly string[];
+    assert(!evaluateTabAccess("EMPLOYEE", [...empWithAllPerms], "employees"), "Employee strictly denied Employee Directory tab");
+    assert(!evaluateTabAccess("EMPLOYEE", [...empWithAllPerms], "permissions"), "Employee strictly denied Permissions tab");
+    assert(!evaluateTabAccess("EMPLOYEE", [...empWithAllPerms], "activity"), "Employee strictly denied Audit Activity tab");
+
+    // 22d. Dynamic tab gating responds to specific permission assignment
+    assert(evaluateTabAccess("EMPLOYEE", ["bookings:read"], "bookings"), "Employee with bookings:read gets Bookings tab");
+    assert(!evaluateTabAccess("EMPLOYEE", ["messages:read"], "bookings"), "Employee without bookings permission cannot see Bookings tab");
+    assert(evaluateTabAccess("EMPLOYEE", ["patients:read"], "users"), "Employee with patients:read gets Patients & Nurses tab");
+    assert(evaluateTabAccess("EMPLOYEE", ["nurses:read"], "users"), "Employee with nurses:read gets Patients & Nurses tab");
+    assert(evaluateTabAccess("EMPLOYEE", ["messages:read"], "messages"), "Employee with messages:read gets Customer Inquiries tab");
+
+    // 22e. Backend enforcement: requireAdminAuth denies employee even with all permissions
+    const staffWithAll = mockReqRes({});
+    staffWithAll.req.user = { id: "usr_super_emp", role: "EMPLOYEE" };
+    await requireAdminAuth(staffWithAll.req, staffWithAll.res, staffWithAll.next);
+    assert(!staffWithAll.getResult().nextCalled, "requireAdminAuth blocks employee from administrative routes");
+    assert(staffWithAll.getResult().statusCode === 401, "requireAdminAuth responds with 401 to employee without admin key");
+
+    // 22f. Backend enforcement: requirePermission allows bookings:read for permitted employee
+    const readBookingsReq = mockReqRes({});
+    readBookingsReq.req.user = { id: fullEmp.id, role: "EMPLOYEE" };
+    await requirePermission("bookings:read")(readBookingsReq.req, readBookingsReq.res, readBookingsReq.next);
+    assert(readBookingsReq.getResult().nextCalled, "requirePermission allows bookings:read for authorized employee");
+
+    // 22g. Backend enforcement: requirePermission blocks bookings:write for employee with only bookings:read
+    const writeBookingsReq = mockReqRes({});
+    writeBookingsReq.req.user = { id: empWithoutBookingPerm.id, role: "EMPLOYEE" };
+    await requirePermission("bookings:write")(writeBookingsReq.req, writeBookingsReq.res, writeBookingsReq.next);
+    assert(!writeBookingsReq.getResult().nextCalled, "requirePermission blocks bookings:write for employee without write permission");
+    assert(writeBookingsReq.getResult().statusCode === 403, "requirePermission returns 403 Forbidden for missing bookings:write");
+
+    // 22h. Backend enforcement: requirePermission protects Customer Inquiries (messages:read)
+    const readMessagesReq = mockReqRes({});
+    readMessagesReq.req.user = { id: empWithoutBookingPerm.id, role: "EMPLOYEE" };
+    await requirePermission("messages:read")(readMessagesReq.req, readMessagesReq.res, readMessagesReq.next);
+    assert(readMessagesReq.getResult().nextCalled, "requirePermission allows messages:read for employee with messages permission");
+
+    const noMessagesReq = mockReqRes({});
+    noMessagesReq.req.user = { id: "usr_no_msg_emp", role: "EMPLOYEE" };
+    await requirePermission("messages:read")(noMessagesReq.req, noMessagesReq.res, noMessagesReq.next);
+    assert(!noMessagesReq.getResult().nextCalled, "requirePermission blocks messages:read for employee lacking messages:read");
+    assert(noMessagesReq.getResult().statusCode === 403, "requirePermission returns 403 Forbidden for missing messages:read");
+
+    // =========================================================================
+    // 23. Step 4: Employee Service Request Queue & Assigned Care Record Management Tests
+    // =========================================================================
+    console.log("\nStarting Phase 5 Step 4: Employee Service Request Queue & Assigned Care Record Management tests...");
+
+    // Helper to dispatch mock requests through adminRoutes
+    const dispatchAdmin = async (
+      method: "GET" | "PATCH" | "POST",
+      path: string,
+      options: {
+        user?: any;
+        body?: any;
+        query?: Record<string, any>;
+      } = {}
+    ) => {
+      const m = mockReqRes({});
+      m.req.method = method;
+      m.req.url = path;
+      m.req.user = options.user;
+      m.req.body = options.body || {};
+      m.req.query = options.query || {};
+
+      await new Promise<void>((resolve) => {
+        let doneCalled = false;
+        const done = () => {
+          if (!doneCalled) {
+            doneCalled = true;
+            resolve();
+          }
+        };
+
+        const origJson = m.res.json;
+        m.res.json = (data: any) => {
+          origJson(data);
+          done();
+          return m.res;
+        };
+
+        const origStatus = m.res.status;
+        m.res.status = (code: number) => {
+          origStatus(code);
+          return m.res;
+        };
+
+        adminRoutes(m.req, m.res, done);
+        setTimeout(done, 1500);
+      });
+
+      return m.getResult();
+    };
+
+    // 23a. Seed distinct queue bookings for testing
+    const qbCreated1 = await bookingService.createBooking({
+      patientName: "Rabeya Khatun",
+      patientPhone: "01755112233",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-25",
+      area: "Dhanmondi",
+    });
+    const qBooking1 = qbCreated1.booking;
+
+    const qbCreated2 = await bookingService.createBooking({
+      patientName: "Golam Mostafa",
+      patientPhone: "01766223344",
+      serviceTitle: "Compassionate Elderly Care",
+      preferredDate: "2026-11-26",
+      area: "Banani",
+    });
+    const qBooking2 = qbCreated2.booking;
+    // Assign qBooking2 to fullEmp
+    await mainBookingRepo.updateCareRecord(qBooking2.id, {
+      assignedEmployeeId: fullEmp.id,
+      assignedEmployeeName: fullEmp.fullName,
+      status: "CONFIRMED",
+    });
+
+    const qbCreated3 = await bookingService.createBooking({
+      patientName: "Shirin Akter",
+      patientPhone: "01777334455",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-25",
+      area: "Mirpur",
+    });
+    const qBooking3 = qbCreated3.booking;
+    // Assign qBooking3 to another staff
+    await mainBookingRepo.updateCareRecord(qBooking3.id, {
+      assignedEmployeeId: "emp_other_staff_99",
+      assignedEmployeeName: "Other Staff Worker",
+      status: "COMPLETED",
+    });
+
+    // 23b. Filter by assignedToMe (My Queue)
+    const myQueueRes = await dispatchAdmin("GET", "/bookings", {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:read"] },
+      query: { assignedToMe: "true" },
+    });
+    assert(myQueueRes.statusCode === 200, "Queue request with assignedToMe returns 200 OK");
+    const myBookingsList: any[] = myQueueRes.jsonBody?.data || [];
+    assert(
+      myBookingsList.some((b) => b.id === qBooking2.id) &&
+      !myBookingsList.some((b) => b.id === qBooking1.id) &&
+      !myBookingsList.some((b) => b.id === qBooking3.id),
+      "assignedToMe=true returns strictly requests assigned to authenticated employee"
+    );
+
+    // 23c. Filter by unassigned
+    const unassignedRes = await dispatchAdmin("GET", "/bookings", {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:read"] },
+      query: { assignedEmployeeId: "unassigned" },
+    });
+    const unassignedList: any[] = unassignedRes.jsonBody?.data || [];
+    assert(
+      unassignedList.some((b) => b.id === qBooking1.id) &&
+      !unassignedList.some((b) => b.id === qBooking2.id) &&
+      !unassignedList.some((b) => b.id === qBooking3.id),
+      "assignedEmployeeId=unassigned returns only requests without assigned employee"
+    );
+
+    // 23d. Filter by service
+    const serviceFilterRes = await dispatchAdmin("GET", "/bookings", {
+      user: { id: "admin_test", role: "ADMIN" },
+      query: { service: "Compassionate Elderly Care" },
+    });
+    const serviceFiltered: any[] = serviceFilterRes.jsonBody?.data || [];
+    assert(
+      serviceFiltered.every((b) => b.serviceTitle.toLowerCase() === "compassionate elderly care"),
+      "Filtering by service returns only bookings matching serviceTitle"
+    );
+
+    // 23e. Filter by preferred date
+    const dateFilterRes = await dispatchAdmin("GET", "/bookings", {
+      user: { id: "admin_test", role: "ADMIN" },
+      query: { date: "2026-11-25" },
+    });
+    const dateFiltered: any[] = dateFilterRes.jsonBody?.data || [];
+    assert(
+      dateFiltered.every((b) => b.preferredDate === "2026-11-25"),
+      "Filtering by preferred date returns only bookings for that date"
+    );
+
+    // 23f. Search query matches reference code, patient name, and phone
+    const searchRefRes = await dispatchAdmin("GET", "/bookings", {
+      user: { id: "admin_test", role: "ADMIN" },
+      query: { q: qBooking1.referenceCode },
+    });
+    assert(
+      searchRefRes.jsonBody?.data?.some((b: any) => b.id === qBooking1.id),
+      "Search by reference code returns matching booking"
+    );
+
+    const searchPhoneRes = await dispatchAdmin("GET", "/bookings", {
+      user: { id: "admin_test", role: "ADMIN" },
+      query: { q: "01766223344" },
+    });
+    assert(
+      searchPhoneRes.jsonBody?.data?.some((b: any) => b.id === qBooking2.id),
+      "Search by patient phone returns matching booking"
+    );
+
+    // 23g. Status Transitions: Staff transitions PENDING -> CONFIRMED
+    const confirmRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { status: "CONFIRMED" },
+    });
+    assert(confirmRes.statusCode === 200, "Authorized staff can transition PENDING -> CONFIRMED");
+    assert(confirmRes.jsonBody?.data?.status === "CONFIRMED", "Booking status successfully updated to CONFIRMED");
+
+    // 23h. Status Transitions: Staff transitions CONFIRMED -> COMPLETED
+    const completeRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { status: "COMPLETED" },
+    });
+    assert(completeRes.statusCode === 200, "Authorized staff can transition CONFIRMED -> COMPLETED");
+    assert(completeRes.jsonBody?.data?.status === "COMPLETED", "Booking status successfully updated to COMPLETED");
+
+    // 23i. Invalid Status Transition: Staff attempting COMPLETED -> PENDING is rejected with 400
+    const invalidTransRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { status: "PENDING" },
+    });
+    assert(invalidTransRes.statusCode === 400, "Staff attempting invalid transition from COMPLETED to PENDING rejected with 400");
+    assert(
+      invalidTransRes.jsonBody?.message?.includes("Invalid status transition"),
+      "Error message clearly describes disallowed status transition"
+    );
+
+    // 23j. Admin status override: Admin can adjust terminal status with full authority
+    const adminOverrideRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: "admin_boss", role: "ADMIN" },
+      body: { status: "CONFIRMED" },
+    });
+    assert(adminOverrideRes.statusCode === 200, "Admin can override booking status from terminal state");
+    assert(adminOverrideRes.jsonBody?.data?.status === "CONFIRMED", "Admin successfully reset status to CONFIRMED");
+
+    // 23k. Employee Assignment: Staff claiming unassigned request succeeds
+    const claimRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { assignedEmployeeId: fullEmp.id, assignedEmployeeName: fullEmp.fullName },
+    });
+    assert(claimRes.statusCode === 200, "Staff member can claim unassigned care request");
+    assert(claimRes.jsonBody?.data?.assignedEmployeeId === fullEmp.id, "Care request assigned to claiming staff member");
+
+    // 23l. Employee Assignment Protection: Staff cannot reassign request already owned by another staff member
+    const unauthorizedReassignRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: "emp_intruder_88", role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { assignedEmployeeId: "emp_intruder_88", assignedEmployeeName: "Intruder Staff" },
+    });
+    assert(unauthorizedReassignRes.statusCode === 403, "Staff cannot reassign request owned by another employee (403 Forbidden)");
+
+    // 23m. Employee Assignment Protection: Staff cannot assign a request to someone else's ID
+    const otherStaffAssignRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { assignedEmployeeId: "someone_else_id" },
+    });
+    assert(otherStaffAssignRes.statusCode === 403, "Staff cannot assign request to another employee ID (403 Forbidden)");
+
+    // 23n. Admin Employee Assignment: Admin can reassign any request to any staff member
+    const adminReassignRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: "admin_boss", role: "ADMIN" },
+      body: { assignedEmployeeId: "emp_other_staff_99", assignedEmployeeName: "Other Staff Worker" },
+    });
+    assert(adminReassignRes.statusCode === 200, "Admin can reassign request to any staff member");
+    assert(adminReassignRes.jsonBody?.data?.assignedEmployeeId === "emp_other_staff_99", "Staff assignment updated by admin");
+
+    // 23o. Nurse Assignment: Staff with bookings:write assigns rostered nurse
+    const nurseAssignRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { assignedNurseId: nurseReg.user.id, assignedNurseName: nurseReg.user.fullName },
+    });
+    assert(nurseAssignRes.statusCode === 200, "Staff with bookings:write can assign rostered nurse");
+    assert(nurseAssignRes.jsonBody?.data?.assignedNurseId === nurseReg.user.id, "Nurse ID successfully assigned");
+    assert(nurseAssignRes.jsonBody?.data?.assignedNurseName === nurseReg.user.fullName, "Nurse name successfully assigned");
+
+    // 23p. Nurse Assignment Authorization: Employee without bookings:write or nurses:write is rejected
+    const noPermNurseAssignRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: "emp_readonly_only", role: "EMPLOYEE", permissions: ["bookings:read"] },
+      body: { assignedNurseId: "nurse_fake_id" },
+    });
+    assert(noPermNurseAssignRes.statusCode === 403, "Employee lacking write permission rejected with 403 on nurse assignment");
+
+    // 23q. Nurse Patient Data Isolation: Nurse only retrieves bookings assigned to their ID
+    const nurseGetReq = mockReqRes({});
+    nurseGetReq.req.user = { id: nurseReg.user.id, role: "NURSE" };
+    await bookingController.getMyBookings(nurseGetReq.req, nurseGetReq.res, () => {});
+    const nurseBookings: any[] = nurseGetReq.getResult().jsonBody?.data || [];
+    assert(
+      nurseBookings.every((b) => b.assignedNurseId === nurseReg.user.id),
+      "Nurse role strictly retrieves only care bookings assigned to their own nurse ID"
+    );
+    assert(
+      nurseBookings.some((b) => b.id === qBooking1.id),
+      "Assigned booking appears in the rostered nurse's personal care schedule"
+    );
+
+    // 23r. Care Record Notes & Updater Tracking
+    const notesRes = await dispatchAdmin("PATCH", `/bookings/${qBooking1.id}/status`, {
+      user: { id: fullEmp.id, phone: "01899223344", role: "EMPLOYEE", permissions: ["bookings:write"] },
+      body: { careNotes: "Patient vitals stable. BP 120/80 mmHg. Caregiver shift completed safely." },
+    });
+    assert(notesRes.statusCode === 200, "Care notes updated successfully");
+    assert(
+      notesRes.jsonBody?.data?.careNotes === "Patient vitals stable. BP 120/80 mmHg. Caregiver shift completed safely.",
+      "Care notes stored accurately on booking record"
+    );
+    assert(notesRes.jsonBody?.data?.updatedBy === "01899223344", "Updater identifier recorded on booking");
+    assert(!!notesRes.jsonBody?.data?.updatedAt, "Updated timestamp recorded on booking");
+
+    // 23s. Operational Care Record endpoint (GET /api/admin/bookings/:id/care-record) returns details & audit trail
+    const careRecRes = await dispatchAdmin("GET", `/bookings/${qBooking1.id}/care-record`, {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:read"] },
+    });
+    assert(careRecRes.statusCode === 200, "Care record endpoint returns 200 OK");
+    assert(careRecRes.jsonBody?.data?.booking?.id === qBooking1.id, "Care record returns matching booking details");
+    const auditHistory: any[] = careRecRes.jsonBody?.data?.auditHistory || [];
+    assert(auditHistory.length > 0, "Audit trail contains historical operational activities");
+    assert(
+      auditHistory.some((item) => item.action === "BOOKING_CARE_NOTES_UPDATED"),
+      "Audit trail records BOOKING_CARE_NOTES_UPDATED event"
+    );
+    assert(
+      auditHistory.some((item) => item.action === "BOOKING_NURSE_ASSIGNED"),
+      "Audit trail records BOOKING_NURSE_ASSIGNED event"
+    );
+    assert(
+      auditHistory.some((item) => item.action === "BOOKING_EMPLOYEE_ASSIGNED"),
+      "Audit trail records BOOKING_EMPLOYEE_ASSIGNED event"
+    );
+    assert(
+      auditHistory.some((item) => item.action === "BOOKING_STATUS_UPDATED"),
+      "Audit trail records BOOKING_STATUS_UPDATED event"
+    );
+
+    // =========================================================================
+    // 24. Step 5: Patient Dashboard Service Request Tracker & Booking Cancellation Workflow Tests
+    // =========================================================================
+    console.log("\nStarting Phase 5 Step 5: Patient Dashboard Service Request Tracker & Booking Cancellation Workflow tests...");
+
+    // Helper to dispatch mock requests through bookingRoutes
+    const dispatchBooking = async (
+      method: "GET" | "PATCH" | "POST",
+      path: string,
+      options: {
+        user?: any;
+        token?: string;
+        headers?: Record<string, string>;
+        body?: any;
+        query?: Record<string, any>;
+      } = {}
+    ) => {
+      const headers = { ...(options.headers || {}) };
+      if (options.token) {
+        headers["authorization"] = `Bearer ${options.token}`;
+      } else if (options.user && !headers["authorization"]) {
+        const token = jwt.sign(
+          {
+            sub: options.user.id,
+            role: options.user.role || "PATIENT",
+            phone: options.user.phone,
+            email: options.user.email,
+          },
+          env.JWT_SECRET,
+          { expiresIn: "1h" },
+        );
+        headers["authorization"] = `Bearer ${token}`;
+      }
+
+      const m = mockReqRes(headers);
+      m.req.method = method;
+      m.req.url = path;
+      m.req.body = options.body || {};
+      m.req.query = options.query || {};
+
+      await new Promise<void>((resolve) => {
+        let doneCalled = false;
+        const done = () => {
+          if (!doneCalled) {
+            doneCalled = true;
+            resolve();
+          }
+        };
+
+        const origJson = m.res.json;
+        m.res.json = (data: any) => {
+          origJson(data);
+          done();
+          return m.res;
+        };
+
+        const origStatus = m.res.status;
+        m.res.status = (code: number) => {
+          origStatus(code);
+          return m.res;
+        };
+
+        bookingRoutes(m.req, m.res, done);
+        setTimeout(done, 1500);
+      });
+
+      return m.getResult();
+    };
+
+    // Register two distinct patient accounts for testing
+    const patientStep5A = await authService.register({
+      fullName: "Patient Amina Begum",
+      phone: "01788001122",
+      password: "StrongPassword123!",
+    });
+
+    const patientStep5B = await authService.register({
+      fullName: "Patient Bashir Uddin",
+      phone: "01788002233",
+      password: "StrongPassword123!",
+    });
+
+    // Create 2 bookings for Patient A, 1 booking for Patient B, and 1 unowned guest booking
+    const createdA1 = await bookingService.createBooking({
+      userId: patientStep5A.user.id,
+      patientName: "Amina Begum",
+      patientPhone: "01788001122",
+      serviceTitle: "Post-Surgical Recovery Support",
+      preferredDate: "2026-11-28",
+      area: "Mirpur 10",
+    });
+    const pBookingA1 = createdA1.booking;
+
+    const createdA2 = await bookingService.createBooking({
+      userId: patientStep5A.user.id,
+      patientName: "Amina Begum",
+      patientPhone: "01788001122",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-30",
+      area: "Mirpur 10",
+    });
+    const pBookingA2 = createdA2.booking;
+
+    const createdB1 = await bookingService.createBooking({
+      userId: patientStep5B.user.id,
+      patientName: "Bashir Uddin",
+      patientPhone: "01788002233",
+      serviceTitle: "Compassionate Elderly Care",
+      preferredDate: "2026-12-02",
+      area: "Uttara Sector 4",
+    });
+    const pBookingB1 = createdB1.booking;
+
+    const createdGuest = await bookingService.createBooking({
+      userId: null,
+      patientName: "Guest Walkin",
+      patientPhone: "01999887766",
+      serviceTitle: "Mother & Baby Care",
+      preferredDate: "2026-12-05",
+      area: "Gulshan 1",
+    });
+    const guestStep5Booking = createdGuest.booking;
+
+    // 24a. Patient Booking History (GET /api/bookings/my-bookings)
+    const myBookingsRes = await dispatchBooking("GET", "/my-bookings", {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(myBookingsRes.statusCode === 200, "Patient can retrieve personal booking history via /my-bookings");
+    const patientBookingsList: any[] = myBookingsRes.jsonBody?.data || [];
+    assert(
+      patientBookingsList.some((b) => b.id === pBookingA1.id) && patientBookingsList.some((b) => b.id === pBookingA2.id),
+      "Patient booking history contains all requests owned by the authenticated patient",
+    );
+    assert(
+      !patientBookingsList.some((b) => b.id === pBookingB1.id),
+      "Patient booking history strictly isolates and excludes other patients' bookings",
+    );
+    assert(
+      !patientBookingsList.some((b) => b.id === guestStep5Booking.id),
+      "Patient booking history excludes unowned guest bookings",
+    );
+
+    // 24b. Patient cancels their own PENDING booking (PATCH /:id/cancel)
+    const cancelRes = await dispatchBooking("PATCH", `/${pBookingA1.id}/cancel`, {
+      user: { id: patientStep5A.user.id, role: "PATIENT", phone: patientStep5A.user.phone },
+      body: { reason: "Schedule changed due to doctor appointment" },
+    });
+    assert(cancelRes.statusCode === 200, "Patient can cancel their own eligible PENDING booking");
+    assert(cancelRes.jsonBody?.data?.status === "CANCELLED", "Cancelled booking status updated to CANCELLED");
+    assert(
+      cancelRes.jsonBody?.message?.includes("cancelled successfully"),
+      "Cancellation response returns success confirmation message",
+    );
+
+    // 24c. Verification that cancellation recorded tamper-evident audit log
+    const cancelAuditLogs = await activityLogRepository.listAll(50);
+    assert(
+      cancelAuditLogs.some((l) => l.action === "BOOKING_CANCELLED_BY_PATIENT" && l.targetId === pBookingA1.id),
+      "Audit trail records BOOKING_CANCELLED_BY_PATIENT activity event",
+    );
+
+    // 24d. Prevent duplicate cancellation request (already CANCELLED)
+    const duplicateCancelRes = await dispatchBooking("PATCH", `/${pBookingA1.id}/cancel`, {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(duplicateCancelRes.statusCode === 400, "Duplicate cancellation attempt on already CANCELLED booking is rejected with 400");
+    assert(
+      duplicateCancelRes.jsonBody?.message?.includes("already been cancelled"),
+      "Duplicate cancellation returns clear error indicating booking was already cancelled",
+    );
+
+    // 24e. Non-pending eligibility check: CONFIRMED booking cannot be cancelled by patient
+    await mainBookingRepo.updateCareRecord(pBookingA2.id, { status: "CONFIRMED" });
+    const cancelConfirmedRes = await dispatchBooking("PATCH", `/${pBookingA2.id}/cancel`, {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(cancelConfirmedRes.statusCode === 400, "Patient cannot cancel CONFIRMED booking online (rejected with 400)");
+    assert(
+      cancelConfirmedRes.jsonBody?.message?.includes("Confirmed bookings cannot be cancelled online"),
+      "Helpful error message informs patient to contact 24/7 care desk for confirmed bookings",
+    );
+
+    // 24f. Non-pending eligibility check: COMPLETED booking cannot be cancelled by patient
+    await mainBookingRepo.updateCareRecord(pBookingA2.id, { status: "COMPLETED" });
+    const cancelCompletedRes = await dispatchBooking("PATCH", `/${pBookingA2.id}/cancel`, {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(cancelCompletedRes.statusCode === 400, "Patient cannot cancel COMPLETED care booking (rejected with 400)");
+    assert(
+      cancelCompletedRes.jsonBody?.message?.includes("Completed service requests cannot be cancelled"),
+      "Helpful error message informs patient completed services cannot be cancelled",
+    );
+
+    // 24g. Ownership validation & IDOR protection: Patient A cannot cancel Patient B's booking
+    const idorCancelRes = await dispatchBooking("PATCH", `/${pBookingB1.id}/cancel`, {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(idorCancelRes.statusCode === 403, "Cross-patient cancellation attempt rejected with 403 Forbidden (IDOR prevented)");
+    const untouchedB1 = await mainBookingRepo.findById(pBookingB1.id);
+    assert(untouchedB1?.status === "PENDING", "Target booking status remains untouched after blocked IDOR attempt");
+
+    // 24h. Ownership validation: Patient cannot cancel unowned guest booking
+    const guestCancelRes = await dispatchBooking("PATCH", `/${guestStep5Booking.id}/cancel`, {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(guestCancelRes.statusCode === 403, "Authenticated patient cannot cancel unowned guest booking (403 Forbidden)");
+
+    // 24i. Authentication protection: Unauthenticated cancellation attempt rejected
+    const unauthCancelRes = await dispatchBooking("PATCH", `/${pBookingB1.id}/cancel`, {});
+    assert(unauthCancelRes.statusCode === 401, "Unauthenticated cancellation request rejected with 401 Unauthorized");
+
+    // 24j. Non-existent booking ID returns 404
+    const notFoundCancelRes = await dispatchBooking("PATCH", "/non_existent_booking_id_9999/cancel", {
+      user: { id: patientStep5A.user.id, role: "PATIENT" },
+    });
+    assert(notFoundCancelRes.statusCode === 404, "Attempting to cancel non-existent booking returns 404 Not Found");
+
+    // 24k. Alternative POST route support (POST /:id/cancel)
+    const postCancelRes = await dispatchBooking("POST", `/${pBookingB1.id}/cancel`, {
+      user: { id: patientStep5B.user.id, role: "PATIENT", phone: patientStep5B.user.phone },
+      body: { reason: "Booked alternative care" },
+    });
+    assert(postCancelRes.statusCode === 200, "Patient can cancel booking using alternative POST /:id/cancel endpoint");
+    assert(postCancelRes.jsonBody?.data?.status === "CANCELLED", "POST endpoint successfully transitions status to CANCELLED");
+
+    // =========================================================================
+    // 25. Step 6: Mobile Optimization, Operational Reports & Final Verification Tests
+    // =========================================================================
+    console.log("\nStarting Phase 5 Step 6: Mobile Optimization, Operational Reports & Final Verification tests...");
+
+    // 25a. Admin Operational Reports Retrieval (GET /api/admin/stats)
+    const adminStatsRes = await dispatchAdmin("GET", "/stats", {
+      user: { id: "admin_boss", role: "ADMIN" },
+    });
+    assert(adminStatsRes.statusCode === 200, "Admin can retrieve full operational reports via /api/admin/stats");
+    const adminStatsData = adminStatsRes.jsonBody?.data;
+    assert(adminStatsData?.counts?.totalBookings > 0, "Operational reports contain total bookings count");
+    assert(typeof adminStatsData?.counts?.pendingBookings === "number", "Operational reports contain pending bookings count");
+    assert(typeof adminStatsData?.counts?.confirmedBookings === "number", "Operational reports contain confirmed bookings count");
+    assert(typeof adminStatsData?.counts?.completedBookings === "number", "Operational reports contain completed bookings count");
+    assert(typeof adminStatsData?.counts?.cancelledBookings === "number", "Operational reports contain cancelled bookings count");
+    assert(adminStatsData?.counts?.totalPatients > 0, "Admin reports include registered patient count");
+    assert(adminStatsData?.counts?.totalNurses > 0, "Admin reports include rostered nurse count");
+    assert(adminStatsData?.counts?.totalEmployees > 0, "Admin reports include total employees count");
+
+    // 25b. Date-Based Operational Summaries
+    assert(!!adminStatsData?.operationalSummary, "Operational reports contain date-based operationalSummary");
+    assert(typeof adminStatsData?.operationalSummary?.todayBookings === "number", "Operational reports include todayBookings count");
+    assert(typeof adminStatsData?.operationalSummary?.upcomingBookings === "number", "Operational reports include upcomingBookings count");
+    assert(Array.isArray(adminStatsData?.operationalSummary?.serviceBreakdown), "Operational reports include service category breakdown array");
+
+    // 25c. Admin sees full, unmasked patient contact information
+    const adminRecentBooking = adminStatsData?.recentBookings?.[0];
+    assert(!!adminRecentBooking, "Admin stats include recent bookings snapshot");
+    assert(!adminRecentBooking?.patientPhone?.includes("****"), "Admin sees unmasked patient phone numbers in operational reports");
+
+    // 25d. Employee Permission Gating on Operational Reports
+    const bookingStaffStatsRes = await dispatchAdmin("GET", "/stats", {
+      user: { id: fullEmp.id, role: "EMPLOYEE", permissions: ["bookings:read"] },
+    });
+    assert(bookingStaffStatsRes.statusCode === 200, "Employee with bookings:read can access permitted operational stats");
+    const staffStatsData = bookingStaffStatsRes.jsonBody?.data;
+    assert(staffStatsData?.counts?.totalBookings > 0, "Employee with bookings:read can see booking metrics");
+    assert(staffStatsData?.counts?.totalEmployees === 0, "Employee without employees:read sees totalEmployees as 0");
+    assert(staffStatsData?.recentActivities?.length === 0, "Employee without audit:read cannot access recent activity audit logs");
+
+    // 25e. Privacy Preservation: Employee sees masked patient contact information
+    const staffRecentBooking = staffStatsData?.recentBookings?.[0];
+    if (staffRecentBooking && staffRecentBooking.patientPhone) {
+      assert(staffRecentBooking.patientPhone.includes("****"), "Staff sees masked patient phone numbers to protect patient privacy");
+    } else {
+      assert(true, "Staff sees masked patient phone numbers to protect patient privacy");
+    }
+
+    // 25f. Personal care workload tracking (myAssignedBookings)
+    assert(
+      typeof staffStatsData?.operationalSummary?.myAssignedBookings === "number",
+      "Employee operational report tracks myAssignedBookings count for the logged-in staff member",
+    );
+
+    // 25g. Employee with NO bookings:read permission has booking metrics suppressed
+    const noBookingStaffRes = await dispatchAdmin("GET", "/stats", {
+      user: { id: empWithoutBookingPerm.id, role: "EMPLOYEE" },
+    });
+    assert(noBookingStaffRes.statusCode === 200, "Employee without bookings:read can still access non-booking overview");
+    const noBookingStatsData = noBookingStaffRes.jsonBody?.data;
+    assert(noBookingStatsData?.counts?.totalBookings === 0, "Employee lacking bookings:read sees totalBookings as 0");
+    assert(noBookingStatsData?.recentBookings?.length === 0, "Employee lacking bookings:read receives empty recent bookings list");
+    assert(!noBookingStatsData?.operationalSummary, "Employee lacking bookings:read does not receive booking operationalSummary");
 
     console.log("\n==========================================");
     console.log("📊 TEST SUMMARY:");

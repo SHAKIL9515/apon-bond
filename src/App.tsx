@@ -5,7 +5,14 @@ import patientPhoto from "./assets/images/patient-care.jpg";
 import elderlyPhoto from "./assets/images/elderly-care.jpg";
 import babyPhoto from "./assets/images/mother-baby.jpg";
 import { fetchCategories, fetchServices, type Category, type Service } from "./services/serviceApi";
-import { getMyBookings, submitBooking, type Booking } from "./services/bookingApi";
+import {
+  cancelPatientBooking,
+  getMyBookings,
+  submitBooking,
+  trackBooking,
+  type Booking,
+  type TrackedBooking,
+} from "./services/bookingApi";
 import { getMe, loginUser, logoutUser, registerUser, type AuthUser } from "./services/authApi";
 import { AdminPortal } from "./components/admin/AdminPortal";
 
@@ -26,7 +33,8 @@ type IconName =
   | "info"
   | "mail"
   | "sun"
-  | "moon";
+  | "moon"
+  | "search";
 function Icon({
   name,
   size = 20,
@@ -37,6 +45,12 @@ function Icon({
   className?: string;
 }) {
   const paths: Record<IconName, ReactNode> = {
+    search: (
+      <>
+        <circle cx="11" cy="11" r="8" />
+        <path d="m21 21-4.3-4.3" />
+      </>
+    ),
     sun: (
       <>
         <circle cx="12" cy="12" r="4" />
@@ -276,15 +290,18 @@ type ModalState =
   | { type: "details"; service: Service }
   | { type: "account"; mode: "signin" | "signup"; nurse?: boolean }
   | { type: "info"; title: string; content: string }
-  | { type: "dashboard" };
+  | { type: "dashboard" }
+  | { type: "tracking"; initialRef?: string };
 
 function Modal({
   title,
   onClose,
+  wide,
   children,
 }: {
   title: string;
   onClose: () => void;
+  wide?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -299,7 +316,7 @@ function Modal({
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className={`modal ${wide ? "modal-wide" : ""}`}
       onCancel={onClose}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -351,6 +368,75 @@ export default function App() {
   const [myBookingsError, setMyBookingsError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
   const [showAdminPortal, setShowAdminPortal] = useState(false);
+
+  // Patient booking cancellation state
+  const [cancellingBooking, setCancellingBooking] = useState<Booking | null>(null);
+  const [cancelReason, setCancelReason] = useState<string>("Schedule changed");
+  const [cancelLoading, setCancelLoading] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelSuccess, setCancelSuccess] = useState<string | null>(null);
+
+  async function handleConfirmCancel() {
+    if (!cancellingBooking) return;
+    setCancelLoading(true);
+    setCancelError(null);
+    try {
+      const response = await cancelPatientBooking(cancellingBooking.id, cancelReason);
+      setMyBookings((prev) =>
+        prev.map((b) => (b.id === cancellingBooking.id ? { ...b, status: "CANCELLED" } : b)),
+      );
+      setCancelSuccess(
+        response.message ||
+          (lang === "bn"
+            ? `বুকিং ${cancellingBooking.referenceCode} সফলভাবে বাতিল করা হয়েছে।`
+            : `Booking ${cancellingBooking.referenceCode} has been cancelled successfully.`),
+      );
+      setCancellingBooking(null);
+    } catch (err: any) {
+      setCancelError(
+        err.message ||
+          (lang === "bn"
+            ? "বুকিং বাতিল করা সম্ভব হয়নি। পুনরায় চেষ্টা করুন।"
+            : "Failed to cancel care booking. Please try again."),
+      );
+    } finally {
+      setCancelLoading(false);
+    }
+  }
+
+  // Guest booking tracking state
+  const [trackRefInput, setTrackRefInput] = useState("");
+  const [trackedBooking, setTrackedBooking] = useState<TrackedBooking | null>(null);
+  const [trackLoading, setTrackLoading] = useState(false);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  const [copiedTrackRef, setCopiedTrackRef] = useState(false);
+
+  async function handleTrackBooking(e?: React.FormEvent, directCode?: string) {
+    if (e) e.preventDefault();
+    const cleanRef = (directCode || trackRefInput).trim().toUpperCase();
+    if (!cleanRef) {
+      setTrackError(t("Please enter a valid reference code.", "অনুগ্রহ করে একটি সঠিক রেফারেন্স কোড দিন।"));
+      return;
+    }
+    setTrackLoading(true);
+    setTrackError(null);
+    try {
+      const res = await trackBooking(cleanRef);
+      setTrackedBooking(res);
+      setTrackRefInput(cleanRef);
+    } catch (err: any) {
+      setTrackedBooking(null);
+      setTrackError(
+        err.message ||
+          t(
+            "Booking reference not found. Please verify the code and try again.",
+            "বুকিং রেফারেন্স পাওয়া যায়নি। কোডটি পরীক্ষা করে পুনরায় চেষ্টা করুন।",
+          ),
+      );
+    } finally {
+      setTrackLoading(false);
+    }
+  }
 
   function loadMyBookings() {
     setMyBookingsLoading(true);
@@ -463,6 +549,16 @@ export default function App() {
     setBookingError(null);
     setAuthError(null);
     setConfirmedBooking(null);
+    setCancellingBooking(null);
+    setCancelError(null);
+    setCancelSuccess(null);
+    if (value.type === "tracking") {
+      setTrackError(null);
+      if (value.initialRef) {
+        setTrackRefInput(value.initialRef);
+        handleTrackBooking(undefined, value.initialRef);
+      }
+    }
     setModal(value);
     setMenu(false);
     if (value.type === "dashboard") {
@@ -647,11 +743,23 @@ export default function App() {
   const nav = [
     { label: t("Home", "হোম"), href: "#home" },
     { label: t("About", "আমাদের সম্পর্কে"), href: "#about" },
+    {
+      label: t("Track Booking", "বুকিং ট্র্যাকিং"),
+      action: () => {
+        setTrackRefInput("");
+        setTrackedBooking(null);
+        setTrackError(null);
+        open({ type: "tracking" });
+      },
+    },
     ...(currentUser
       ? [{ label: t("My Care Requests", "আমার সেবা"), action: () => open({ type: "dashboard" }) }]
       : []),
-    ...(currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE")
+    ...(currentUser && currentUser.role === "ADMIN"
       ? [{ label: t("Admin Portal", "অ্যাডমিন পোর্টাল"), action: () => setShowAdminPortal(true) }]
+      : []),
+    ...(currentUser && currentUser.role === "EMPLOYEE"
+      ? [{ label: t("Staff Portal", "কর্মী পোর্টাল"), action: () => setShowAdminPortal(true) }]
       : []),
     {
       label: t("Offers", "অফার"),
@@ -718,6 +826,21 @@ export default function App() {
                 </button>
               </div>
               <span className="utility-divider" />
+              <button
+                className="login-link"
+                onClick={() => {
+                  setTrackRefInput("");
+                  setTrackedBooking(null);
+                  setTrackError(null);
+                  open({ type: "tracking" });
+                }}
+                title={t("Track your healthcare booking", "বুকিং ট্র্যাক করুন")}
+                style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+              >
+                <Icon name="search" size={13} />
+                <span>{t("Track Booking", "বুকিং ট্র্যাকিং")}</span>
+              </button>
+              <span className="utility-divider" />
               {currentUser ? (
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   {(currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
@@ -729,17 +852,25 @@ export default function App() {
                         gap: "5px",
                         padding: "4px 10px",
                         borderRadius: "6px",
-                        background: "#0D9488",
+                        background: currentUser.role === "ADMIN" ? "#0D9488" : "#0284C7",
                         color: "#ffffff",
                         fontSize: "11.5px",
                         fontWeight: 700,
                         border: "none",
                         cursor: "pointer",
                       }}
-                      title={t("Open Admin Management Portal", "অ্যাডমিন পোর্টাল খুলুন")}
+                      title={
+                        currentUser.role === "ADMIN"
+                          ? t("Open Admin Management Portal", "অ্যাডমিন পোর্টাল খুলুন")
+                          : t("Open Staff Operations Portal", "কর্মী পোর্টাল খুলুন")
+                      }
                     >
-                      <span>🛡️</span>
-                      <span>{t("Admin Portal", "অ্যাডমিন")}</span>
+                      <span>{currentUser.role === "ADMIN" ? "🛡️" : "💼"}</span>
+                      <span>
+                        {currentUser.role === "ADMIN"
+                          ? t("Admin Portal", "অ্যাডমিন")
+                          : t("Staff Portal", "কর্মী পোর্টাল")}
+                      </span>
                     </button>
                   )}
                   <button
@@ -939,13 +1070,41 @@ export default function App() {
                   "কারণ সুস্থতার শুরু নিজের ঘর থেকেই। দক্ষ হাত ও মমতাময় মন নিয়ে আমরা আপনার পাশে—যেন আপনার পরিবার থাকে নিরাপদ, নিশ্চিন্ত ও আপনজনের যত্নে।",
                 )}
               </p>
-              <button
-                className="button button-primary hero-cta"
-                onClick={() => open({ type: "booking" })}
-              >
-                {t("Book a Service", "সেবা বুক করুন")}
-                <Icon name="arrow" size={19} />
-              </button>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center" }}>
+                <button
+                  className="button button-primary hero-cta"
+                  onClick={() => open({ type: "booking" })}
+                >
+                  {t("Book a Service", "সেবা বুক করুন")}
+                  <Icon name="arrow" size={19} />
+                </button>
+                <button
+                  className="button button-outline"
+                  onClick={() => {
+                    setTrackRefInput("");
+                    setTrackedBooking(null);
+                    setTrackError(null);
+                    open({ type: "tracking" });
+                  }}
+                  style={{
+                    minHeight: "48px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    fontWeight: 700,
+                    fontSize: "14px",
+                    padding: "0 20px",
+                    borderRadius: "8px",
+                    background: "var(--surface)",
+                    borderColor: "var(--accent)",
+                    color: "var(--accent)",
+                  }}
+                  title={t("Track your healthcare booking", "বুকিং ট্র্যাক করুন")}
+                >
+                  <Icon name="search" size={16} />
+                  <span>{t("Track Booking", "বুকিং ট্র্যাকিং")}</span>
+                </button>
+              </div>
               <div className="hero-assurances">
                 <span>
                   <Icon name="shield" size={16} />
@@ -1346,11 +1505,14 @@ export default function App() {
 
       {modal && (
         <Modal
+          wide={modal.type === "dashboard" || modal.type === "tracking"}
           title={
-            modal.type === "dashboard"
-              ? t("Patient Care Dashboard", "পেশেন্ট কেয়ার ড্যাশবোর্ড")
-              : modal.type === "booking"
-                ? t("Let’s find your care.", "আপনার সঠিক সেবা খুঁজে নিই।")
+            modal.type === "tracking"
+              ? t("Track Care Booking", "বুকিং ট্র্যাকিং")
+              : modal.type === "dashboard"
+                ? t("Patient Care Dashboard", "পেশেন্ট কেয়ার ড্যাশবোর্ড")
+                : modal.type === "booking"
+                  ? t("Let’s find your care.", "আপনার সঠিক সেবা খুঁজে নিই।")
                 : modal.type === "details"
                   ? bn
                     ? modal.service.bn
@@ -1363,7 +1525,12 @@ export default function App() {
                         : t("Join the Apon Bond family.", "আপন বন্ড পরিবারে যোগ দিন।")
                     : modal.title
           }
-          onClose={() => setModal(null)}
+          onClose={() => {
+            setModal(null);
+            setCancellingBooking(null);
+            setCancelError(null);
+            setCancelSuccess(null);
+          }}
         >
           {modal.type === "dashboard" && currentUser && (
             <div className="patient-dashboard" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -1478,6 +1645,162 @@ export default function App() {
                   <span>{myBookingsLoading ? t("Refreshing...", "রিফ্রেশ...") : t("Refresh", "রিফ্রেশ")}</span>
                 </button>
               </div>
+
+              {/* Success Notification */}
+              {cancelSuccess && (
+                <div
+                  style={{
+                    background: "#f0fdf4",
+                    border: "1px solid #bbf7d0",
+                    color: "#166534",
+                    borderRadius: "10px",
+                    padding: "10px 14px",
+                    fontSize: "13px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <span>✅</span>
+                    <span>{cancelSuccess}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCancelSuccess(null)}
+                    style={{ background: "transparent", border: "none", color: "#166534", cursor: "pointer", fontSize: "14px" }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Cancellation Confirmation Dialog Panel */}
+              {cancellingBooking && (
+                <div
+                  style={{
+                    background: "#fef2f2",
+                    border: "1px solid #fecaca",
+                    borderRadius: "12px",
+                    padding: "16px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "12px",
+                    boxShadow: "0 4px 12px rgba(220, 38, 38, 0.08)",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    <div>
+                      <h4 style={{ margin: "0 0 4px", color: "#991b1b", fontSize: "15px", fontWeight: 700 }}>
+                        {t("Cancel Care Request", "সেবার অনুরোধ বাতিল")}
+                      </h4>
+                      <p style={{ margin: 0, fontSize: "12px", color: "#7f1d1d" }}>
+                        {t(
+                          `Are you sure you want to cancel the request for "${cancellingBooking.serviceTitle}" (${cancellingBooking.referenceCode})?`,
+                          `আপনি কি নিশ্চিত যে "${cancellingBooking.serviceTitle}" (${cancellingBooking.referenceCode}) এর অনুরোধটি বাতিল করতে চান?`,
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCancellingBooking(null)}
+                      disabled={cancelLoading}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        fontSize: "16px",
+                        color: "#991b1b",
+                        cursor: "pointer",
+                        padding: "2px 6px",
+                      }}
+                      title={t("Close", "বন্ধ করুন")}
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#7f1d1d", marginBottom: "4px" }}>
+                      {t("Reason for cancellation (optional):", "বাতিলের কারণ (ঐচ্ছিক):")}
+                    </label>
+                    <select
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      disabled={cancelLoading}
+                      style={{
+                        width: "100%",
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid #fca5a5",
+                        background: "#fff",
+                        fontSize: "13px",
+                        color: "#1f2937",
+                      }}
+                    >
+                      <option value="Schedule changed">{t("Schedule changed", "সময়সূচি পরিবর্তিত হয়েছে")}</option>
+                      <option value="Service no longer needed">{t("Service no longer needed", "সেবার আর প্রয়োজন নেই")}</option>
+                      <option value="Booked alternative healthcare">{t("Booked alternative healthcare", "বিকল্প সেবা নিয়েছি")}</option>
+                      <option value="Personal emergency">{t("Personal emergency", "ব্যক্তিগত জরুরি পরিস্থিতি")}</option>
+                      <option value="Other">{t("Other", "অন্যান্য")}</option>
+                    </select>
+                  </div>
+
+                  {cancelError && (
+                    <div style={{ background: "#fee2e2", padding: "8px 12px", borderRadius: "6px", fontSize: "12px", color: "#991b1b" }}>
+                      ⚠️ {cancelError}
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      onClick={() => setCancellingBooking(null)}
+                      disabled={cancelLoading}
+                      style={{ fontSize: "12px", padding: "6px 14px" }}
+                    >
+                      {t("Keep Booking", "বুকিং রাখুন")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmCancel}
+                      disabled={cancelLoading}
+                      style={{
+                        background: "#dc2626",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: "8px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "6px 16px",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        cursor: cancelLoading ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      {cancelLoading ? (
+                        <>
+                          <span
+                            style={{
+                              width: "12px",
+                              height: "12px",
+                              border: "2px solid #fff",
+                              borderTopColor: "transparent",
+                              borderRadius: "50%",
+                              animation: "spin 0.8s linear infinite",
+                              display: "inline-block",
+                            }}
+                          />
+                          <span>{t("Cancelling...", "বাতিল করা হচ্ছে...")}</span>
+                        </>
+                      ) : (
+                        <span>{t("Confirm Cancellation", "বাতিল নিশ্চিত করুন")}</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Loading State */}
               {myBookingsLoading && (
@@ -1691,6 +2014,114 @@ export default function App() {
                           </button>
                         </div>
                       </div>
+
+                      {/* Care Team Assignment Details if present */}
+                      {(b.assignedNurseName || b.assignedEmployeeName) && (
+                        <div
+                          style={{
+                            background: "var(--tint)",
+                            padding: "6px 10px",
+                            borderRadius: "6px",
+                            fontSize: "11px",
+                            color: "var(--text)",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: "12px",
+                          }}
+                        >
+                          {b.assignedNurseName && (
+                            <span>
+                              <strong>👩‍⚕️ {t("Nurse", "নার্স")}:</strong> {b.assignedNurseName}
+                            </span>
+                          )}
+                          {b.assignedEmployeeName && (
+                            <span>
+                              <strong>👤 {t("Care Coordinator", "কেয়ার সমন্বয়কারী")}:</strong> {b.assignedEmployeeName}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Status / Action Footer */}
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          paddingTop: "6px",
+                          borderTop: "1px dashed var(--border)",
+                          fontSize: "12px",
+                        }}
+                      >
+                        {b.status === "PENDING" && (
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              width: "100%",
+                            }}
+                          >
+                            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+                              ⏳ {t("Awaiting employee review", "পর্যালোচনার অপেক্ষায় রয়েছে")}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancellingBooking(b);
+                                setCancelReason("Schedule changed");
+                                setCancelError(null);
+                                setCancelSuccess(null);
+                              }}
+                              disabled={cancelLoading}
+                              style={{
+                                background: "transparent",
+                                border: "1px solid #f87171",
+                                color: "#dc2626",
+                                padding: "3px 10px",
+                                borderRadius: "6px",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                cursor: cancelLoading ? "not-allowed" : "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                transition: "all 0.15s ease",
+                              }}
+                              title={t("Cancel this booking request", "এই অনুরোধটি বাতিল করুন")}
+                            >
+                              <span>✕</span>
+                              <span>{t("Cancel Request", "বাতিল করুন")}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {b.status === "CONFIRMED" && (
+                          <div style={{ fontSize: "11px", color: "#15803d", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span>✅</span>
+                            <span>
+                              {t(
+                                "Confirmed · For changes call 24/7 care desk: 01711-000000",
+                                "নিশ্চিত হয়েছে · পরিবর্তনের জন্য 24/7 কেয়ার ডেস্কে কল করুন: 01711-000000",
+                              )}
+                            </span>
+                          </div>
+                        )}
+
+                        {b.status === "COMPLETED" && (
+                          <div style={{ fontSize: "11px", color: "#0369a1", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span>🏆</span>
+                            <span>{t("Service care completed successfully.", "সেবা সফলভাবে সম্পন্ন হয়েছে।")}</span>
+                          </div>
+                        )}
+
+                        {b.status === "CANCELLED" && (
+                          <div style={{ fontSize: "11px", color: "#b91c1c", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span>🚫</span>
+                            <span>{t("This care request has been cancelled.", "এই সেবার অনুরোধটি বাতিল করা হয়েছে।")}</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1729,6 +2160,379 @@ export default function App() {
                   {t("Sign Out", "লগআউট")}
                 </button>
               </div>
+            </div>
+          )}
+          {modal.type === "tracking" && (
+            <div className="tracking-modal" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+              {/* Reference Search Form */}
+              <form
+                onSubmit={handleTrackBooking}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "10px",
+                  background: "var(--tint)",
+                  border: "1px solid var(--border)",
+                  borderRadius: "12px",
+                  padding: "16px",
+                }}
+              >
+                <label style={{ fontSize: "13px", fontWeight: 700, color: "var(--text)" }}>
+                  {t("Enter Booking Reference Code", "বুকিং রেফারেন্স কোড দিন")}
+                </label>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    value={trackRefInput}
+                    onChange={(e) => {
+                      setTrackRefInput(e.target.value.toUpperCase());
+                      if (trackError) setTrackError(null);
+                    }}
+                    placeholder={t("e.g. AB-2026-3149", "যেমন: AB-2026-3149")}
+                    style={{
+                      flex: 1,
+                      minWidth: "180px",
+                      padding: "10px 14px",
+                      fontSize: "15px",
+                      fontWeight: 700,
+                      letterSpacing: "1px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border)",
+                      background: "var(--surface)",
+                      color: "var(--text)",
+                      textTransform: "uppercase",
+                    }}
+                    autoFocus
+                    required
+                  />
+                  <button
+                    type="submit"
+                    className="button button-primary"
+                    disabled={trackLoading || !trackRefInput.trim()}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "10px 20px",
+                      borderRadius: "8px",
+                      fontWeight: 700,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {trackLoading ? (
+                      <span>{t("Searching...", "অনুসন্ধান হচ্ছে...")}</span>
+                    ) : (
+                      <>
+                        <Icon name="search" size={16} />
+                        <span>{t("Track Request", "ট্র্যাক করুন")}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <p style={{ margin: 0, fontSize: "11.5px", color: "var(--muted)" }}>
+                  💡 {t(
+                    "Enter the unique reference code provided when your care request was submitted (e.g. AB-2026-3149).",
+                    "বুকিং নিশ্চিতকরণের সময় প্রাপ্ত রেফারেন্স কোডটি দিন (যেমন: AB-2026-3149)।",
+                  )}
+                </p>
+              </form>
+
+              {/* Error Alert */}
+              {trackError && (
+                <div
+                  style={{
+                    background: "rgba(239, 68, 68, 0.08)",
+                    border: "1px solid rgba(239, 68, 68, 0.3)",
+                    color: "#dc2626",
+                    borderRadius: "8px",
+                    padding: "12px 16px",
+                    fontSize: "13px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "10px",
+                  }}
+                >
+                  <Icon name="info" size={18} />
+                  <span>{trackError}</span>
+                </div>
+              )}
+
+              {/* Tracked Booking Results */}
+              {trackedBooking && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "14px",
+                    background: "var(--surface)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "12px",
+                    padding: "18px",
+                    boxShadow: "0 4px 16px rgba(0,0,0,0.04)",
+                  }}
+                >
+                  {/* Reference & Status Header */}
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      paddingBottom: "14px",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: "11px", color: "var(--muted)", textTransform: "uppercase", fontWeight: 700 }}>
+                        {t("Booking Reference", "বুকিং রেফারেন্স")}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "2px" }}>
+                        <span style={{ fontSize: "18px", fontWeight: 800, color: "var(--accent)", letterSpacing: "0.5px" }}>
+                          {trackedBooking.referenceCode}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(trackedBooking.referenceCode);
+                            setCopiedTrackRef(true);
+                            setTimeout(() => setCopiedTrackRef(false), 2000);
+                          }}
+                          style={{
+                            background: copiedTrackRef ? "#dcfce7" : "var(--tint)",
+                            color: copiedTrackRef ? "#15803d" : "var(--accent)",
+                            border: "1px solid var(--border)",
+                            borderRadius: "6px",
+                            padding: "3px 8px",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                          }}
+                          title={t("Copy reference code", "রেফারেন্স কোড কপি করুন")}
+                        >
+                          <span>{copiedTrackRef ? "✓ " + t("Copied", "কপি হয়েছে") : "📋 " + t("Copy", "কপি")}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      {(() => {
+                        const s = trackedBooking.status;
+                        const config = {
+                          PENDING: { bg: "#fef3c7", color: "#b45309", label: t("Reviewing Request", "পর্যালোচনা চলছে"), icon: "⏳" },
+                          CONFIRMED: { bg: "#dcfce7", color: "#15803d", label: t("Care Confirmed", "সেবা নিশ্চিত"), icon: "✅" },
+                          COMPLETED: { bg: "#ede9fe", color: "#6d28d9", label: t("Service Completed", "সম্পন্ন হয়েছে"), icon: "🏆" },
+                          CANCELLED: { bg: "#fee2e2", color: "#b91c1c", label: t("Request Cancelled", "অনুরোধ বাতিল"), icon: "❌" },
+                        }[s] || { bg: "#f1f5f9", color: "#475569", label: s, icon: "📋" };
+
+                        return (
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "6px",
+                              padding: "6px 14px",
+                              borderRadius: "20px",
+                              background: config.bg,
+                              color: config.color,
+                              fontWeight: 700,
+                              fontSize: "12px",
+                            }}
+                          >
+                            <span>{config.icon}</span>
+                            <span>{config.label}</span>
+                          </span>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* 3-Step Care Stage Timeline */}
+                  <div style={{ padding: "6px 0" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", position: "relative", marginBottom: "6px" }}>
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "12px",
+                          left: "15%",
+                          right: "15%",
+                          height: "3px",
+                          background: "var(--border)",
+                          zIndex: 0,
+                        }}
+                      >
+                        <div
+                          style={{
+                            height: "100%",
+                            width:
+                              trackedBooking.status === "COMPLETED"
+                                ? "100%"
+                                : trackedBooking.status === "CONFIRMED"
+                                  ? "50%"
+                                  : "0%",
+                            background: "#0D9488",
+                            transition: "width 0.4s ease",
+                          }}
+                        />
+                      </div>
+
+                      {[
+                        {
+                          step: "1",
+                          label: t("Submitted", "জমা দেওয়া হয়েছে"),
+                          done: true,
+                        },
+                        {
+                          step: "2",
+                          label: t("Caregiver Assigned", "কেয়ারগিভার নির্ধারিত"),
+                          done: trackedBooking.status === "CONFIRMED" || trackedBooking.status === "COMPLETED",
+                        },
+                        {
+                          step: "3",
+                          label: t("Care Delivered", "সেবা সম্পন্ন"),
+                          done: trackedBooking.status === "COMPLETED",
+                        },
+                      ].map((st, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "center",
+                            gap: "5px",
+                            position: "relative",
+                            zIndex: 1,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: "24px",
+                              height: "24px",
+                              borderRadius: "50%",
+                              background: st.done ? "#0D9488" : "var(--surface)",
+                              border: `2px solid ${st.done ? "#0D9488" : "var(--border)"}`,
+                              color: st.done ? "#ffffff" : "var(--muted)",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                            }}
+                          >
+                            {st.done ? "✓" : st.step}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              color: st.done ? "var(--text)" : "var(--muted)",
+                              fontWeight: st.done ? 600 : 400,
+                              textAlign: "center",
+                            }}
+                          >
+                            {st.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Booking Details Grid */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                      gap: "12px",
+                      background: "var(--tint)",
+                      padding: "14px",
+                      borderRadius: "10px",
+                      fontSize: "13px",
+                    }}
+                  >
+                    <div>
+                      <span style={{ fontSize: "11px", color: "var(--muted)", display: "block" }}>
+                        {t("Patient Name", "রোগীর নাম")}
+                      </span>
+                      <strong style={{ color: "var(--text)" }}>{trackedBooking.patientName}</strong>
+                    </div>
+
+                    <div>
+                      <span style={{ fontSize: "11px", color: "var(--muted)", display: "block" }}>
+                        {t("Service Package", "সেবার ধরন")}
+                      </span>
+                      <strong style={{ color: "var(--text)" }}>{trackedBooking.serviceTitle}</strong>
+                    </div>
+
+                    <div>
+                      <span style={{ fontSize: "11px", color: "var(--muted)", display: "block" }}>
+                        {t("Preferred Date", "সেবার তারিখ")}
+                      </span>
+                      <strong style={{ color: "var(--text)" }}>
+                        {new Date(trackedBooking.preferredDate).toLocaleDateString(bn ? "bn-BD" : "en-US", {
+                          year: "numeric",
+                          month: "short",
+                          day: "numeric",
+                        })}
+                      </strong>
+                    </div>
+
+                    <div>
+                      <span style={{ fontSize: "11px", color: "var(--muted)", display: "block" }}>
+                        {t("Service Area", "সেবা এলাকা")}
+                      </span>
+                      <strong style={{ color: "var(--text)" }}>{trackedBooking.area}</strong>
+                    </div>
+
+                    <div style={{ gridColumn: "1 / -1" }}>
+                      <span style={{ fontSize: "11px", color: "var(--muted)", display: "block" }}>
+                        {t("Assigned Nurse / Caregiver", "বরাদ্দকৃত নার্স / পরিচর্যাকারী")}
+                      </span>
+                      <strong style={{ color: trackedBooking.assignedNurseName ? "#0f766e" : "var(--muted)" }}>
+                        {trackedBooking.assignedNurseName
+                          ? `👩‍⚕️ ${trackedBooking.assignedNurseName}`
+                          : t(
+                              "Our Dhaka clinical operations desk is assigning a certified caregiver.",
+                              "আমাদের ঢাকা ক্লিনিক্যাল টিম উপযুক্ত সনদপ্রাপ্ত নার্স বরাদ্দ করছে।",
+                            )}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {/* Reassurance Note */}
+                  <div style={{ fontSize: "11.5px", color: "var(--muted)", textAlign: "center", lineHeight: "1.5" }}>
+                    {t(
+                      "Need to reschedule or have queries? Contact our 24/7 care desk or chat with us on WhatsApp.",
+                      "সময়সূচী পরিবর্তন বা যেকোনো জিজ্ঞাসায় আমাদের ২৪/৭ কেয়ার ডেস্কে কল করুন বা হোয়াটসঅ্যাপে বার্তা দিন।",
+                    )}
+                  </div>
+
+                  {/* Actions */}
+                  <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      style={{ flex: 1 }}
+                      onClick={() => {
+                        setTrackRefInput("");
+                        setTrackedBooking(null);
+                      }}
+                    >
+                      {t("Track Another", "অন্য বুকিং খুঁজুন")}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      style={{ flex: 1 }}
+                      onClick={() => setModal(null)}
+                    >
+                      {t("Done", "সম্পন্ন")}
+                      <Icon name="check" size={16} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {modal.type === "info" && (
@@ -1881,21 +2685,34 @@ export default function App() {
                   </span>
                 </div>
 
-                <div style={{ display: "flex", gap: "10px", width: "100%" }}>
+                <div style={{ display: "flex", gap: "10px", width: "100%", flexWrap: "wrap" }}>
                   {currentUser && modal.type === "booking" && (
                     <button
                       className="button button-outline"
                       type="button"
-                      style={{ flex: 1 }}
+                      style={{ flex: 1, minWidth: "140px" }}
                       onClick={() => open({ type: "dashboard" })}
                     >
                       {t("View in Dashboard", "ড্যাশবোর্ডে দেখুন")}
                     </button>
                   )}
+                  {!currentUser && modal.type === "booking" && confirmedBooking && (
+                    <button
+                      className="button button-outline"
+                      type="button"
+                      style={{ flex: 1, minWidth: "140px" }}
+                      onClick={() => {
+                        const code = confirmedBooking.referenceCode;
+                        open({ type: "tracking", initialRef: code });
+                      }}
+                    >
+                      {t("Track Request", "ট্র্যাক করুন")}
+                    </button>
+                  )}
                   <button
                     className="button button-primary"
                     type="button"
-                    style={{ flex: 1 }}
+                    style={{ flex: 1, minWidth: "120px" }}
                     onClick={() => setModal(null)}
                   >
                     {t("Done", "সম্পন্ন")}

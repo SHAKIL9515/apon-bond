@@ -53,6 +53,11 @@ export interface Booking {
   status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
   assignedNurseId?: string | null;
   assignedNurseName?: string | null;
+  assignedEmployeeId?: string | null;
+  assignedEmployeeName?: string | null;
+  careNotes?: string | null;
+  updatedBy?: string | null;
+  updatedAt?: Date;
   createdAt: Date;
 }
 
@@ -82,18 +87,34 @@ export interface IServiceRepository {
   getServiceByTitle(title: string): Promise<ServiceData | null>;
 }
 
+export interface UpdateCareRecordDTO {
+  status?: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
+  assignedNurseId?: string | null;
+  assignedNurseName?: string | null;
+  assignedEmployeeId?: string | null;
+  assignedEmployeeName?: string | null;
+  careNotes?: string | null;
+  updatedBy?: string | null;
+}
+
 export interface IBookingRepository {
   create(data: Omit<Booking, "id" | "createdAt" | "status">): Promise<Booking>;
   findByReference(referenceCode: string): Promise<Booking | null>;
   findById(id: string): Promise<Booking | null>;
   listByUserId(userId: string): Promise<Booking[]>;
+  listByNurseId(nurseId: string): Promise<Booking[]>;
   listAll(): Promise<Booking[]>;
   updateStatus(
     id: string,
     status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED",
     assignedNurseId?: string | null,
     assignedNurseName?: string | null,
+    assignedEmployeeId?: string | null,
+    assignedEmployeeName?: string | null,
+    careNotes?: string | null,
+    updatedBy?: string | null,
   ): Promise<Booking | null>;
+  updateCareRecord(id: string, data: UpdateCareRecordDTO): Promise<Booking | null>;
 }
 
 export interface IUserRepository {

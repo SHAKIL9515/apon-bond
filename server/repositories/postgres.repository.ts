@@ -52,6 +52,11 @@ function mapBookingRow(row: any): Booking {
     status: row.status,
     assignedNurseId: row.assigned_nurse_id || null,
     assignedNurseName: row.assigned_nurse_name || null,
+    assignedEmployeeId: row.assigned_employee_id || null,
+    assignedEmployeeName: row.assigned_employee_name || null,
+    careNotes: row.care_notes || null,
+    updatedBy: row.updated_by || null,
+    updatedAt: row.updated_at ? new Date(row.updated_at) : undefined,
     createdAt: new Date(row.created_at),
   };
 }
@@ -240,6 +245,17 @@ export class PostgresBookingRepository implements IBookingRepository {
     return res.rows.map(mapBookingRow);
   }
 
+  async listByNurseId(nurseId: string): Promise<Booking[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const res = await pool.query(
+      `SELECT * FROM bookings WHERE assigned_nurse_id = $1 ORDER BY created_at DESC;`,
+      [nurseId],
+    );
+    return res.rows.map(mapBookingRow);
+  }
+
   async listAll(): Promise<Booking[]> {
     const pool = getPool();
     if (!pool) throw new Error("Database connection pool is not configured.");
@@ -253,20 +269,48 @@ export class PostgresBookingRepository implements IBookingRepository {
     status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED",
     assignedNurseId?: string | null,
     assignedNurseName?: string | null,
+    assignedEmployeeId?: string | null,
+    assignedEmployeeName?: string | null,
+    careNotes?: string | null,
+    updatedBy?: string | null,
   ): Promise<Booking | null> {
     const pool = getPool();
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
       `UPDATE bookings 
-       SET status = $1, 
-           assigned_nurse_id = COALESCE($2, assigned_nurse_id), 
-           assigned_nurse_name = COALESCE($3, assigned_nurse_name) 
+       SET status = COALESCE($1, status), 
+           assigned_nurse_id = CASE WHEN $2::text IS NOT NULL THEN $2 ELSE assigned_nurse_id END, 
+           assigned_nurse_name = CASE WHEN $3::text IS NOT NULL THEN $3 ELSE assigned_nurse_name END
        WHERE id = $4 RETURNING *;`,
-      [status, assignedNurseId ?? null, assignedNurseName ?? null, id],
+      [status || null, assignedNurseId ?? null, assignedNurseName ?? null, id],
     );
     if (res.rows.length === 0) return null;
     return mapBookingRow(res.rows[0]);
+  }
+
+  async updateCareRecord(
+    id: string,
+    data: {
+      status?: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
+      assignedNurseId?: string | null;
+      assignedNurseName?: string | null;
+      assignedEmployeeId?: string | null;
+      assignedEmployeeName?: string | null;
+      careNotes?: string | null;
+      updatedBy?: string | null;
+    },
+  ): Promise<Booking | null> {
+    return this.updateStatus(
+      id,
+      data.status as any,
+      data.assignedNurseId,
+      data.assignedNurseName,
+      data.assignedEmployeeId,
+      data.assignedEmployeeName,
+      data.careNotes,
+      data.updatedBy,
+    );
   }
 }
 

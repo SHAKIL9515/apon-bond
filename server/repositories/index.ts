@@ -95,14 +95,49 @@ export const bookingRepository: IBookingRepository = {
     isDatabaseConfigured()
       ? postgresBookingRepository.listByUserId(userId)
       : inMemoryBookingRepository.listByUserId(userId),
+  listByNurseId: (nurseId) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.listByNurseId(nurseId)
+      : inMemoryBookingRepository.listByNurseId(nurseId),
   listAll: () =>
     isDatabaseConfigured()
       ? postgresBookingRepository.listAll()
       : inMemoryBookingRepository.listAll(),
-  updateStatus: (id, status, assignedNurseId, assignedNurseName) =>
+  updateStatus: (
+    id,
+    status,
+    assignedNurseId,
+    assignedNurseName,
+    assignedEmployeeId,
+    assignedEmployeeName,
+    careNotes,
+    updatedBy,
+  ) =>
     isDatabaseConfigured()
-      ? postgresBookingRepository.updateStatus(id, status, assignedNurseId, assignedNurseName)
-      : inMemoryBookingRepository.updateStatus(id, status, assignedNurseId, assignedNurseName),
+      ? postgresBookingRepository.updateStatus(
+          id,
+          status,
+          assignedNurseId,
+          assignedNurseName,
+          assignedEmployeeId,
+          assignedEmployeeName,
+          careNotes,
+          updatedBy,
+        )
+      : inMemoryBookingRepository.updateStatus(
+          id,
+          status,
+          assignedNurseId,
+          assignedNurseName,
+          assignedEmployeeId,
+          assignedEmployeeName,
+          careNotes,
+          updatedBy,
+        ),
+  updateCareRecord: (id, data) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.updateCareRecord(id, data)
+      : inMemoryBookingRepository.updateCareRecord(id, data),
 };
 
 export const contactRepository: IContactRepository = {
