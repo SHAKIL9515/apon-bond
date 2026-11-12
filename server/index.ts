@@ -56,10 +56,11 @@ app.use("/api/contact", contactRoutes);
 app.use(errorHandler);
 
 // Start server
-const server = app.listen(env.PORT, () => {
+const server = app.listen(env.PORT, env.HOST, () => {
   console.log(`
 =====================================================
   Apon Bond Healthcare API running on port ${env.PORT}
+  Host: ${env.HOST}
   Environment: ${env.NODE_ENV}
   Storage Mode: In-Memory (No database attached)
   Notice: User accounts & bookings reset on restart

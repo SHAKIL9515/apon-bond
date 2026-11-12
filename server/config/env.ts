@@ -8,6 +8,7 @@ const corsOrigins = rawCors
 
 export const env = {
   PORT: parseInt(process.env.PORT || "5000", 10),
+  HOST: process.env.HOST || "0.0.0.0",
   NODE_ENV: process.env.NODE_ENV || "development",
   CORS_ORIGINS: corsOrigins,
   JWT_SECRET: process.env.JWT_SECRET || "apon-bond-local-dev-secret-key-2026",
