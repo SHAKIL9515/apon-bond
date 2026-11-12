@@ -13,4 +13,5 @@ export const env = {
   CORS_ORIGINS: corsOrigins,
   JWT_SECRET: process.env.JWT_SECRET || "apon-bond-local-dev-secret-key-2026",
   DATABASE_URL: process.env.DATABASE_URL || "",
+  ADMIN_KEY: process.env.ADMIN_KEY || "",
 };

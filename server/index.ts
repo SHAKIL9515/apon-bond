@@ -8,6 +8,7 @@ import { authRoutes } from "./routes/auth.routes.js";
 import { bookingRoutes } from "./routes/booking.routes.js";
 import { contactRoutes } from "./routes/contact.routes.js";
 import { serviceRoutes } from "./routes/service.routes.js";
+import { adminRoutes } from "./routes/admin.routes.js";
 
 const app = express();
 
@@ -60,6 +61,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api", serviceRoutes);
 app.use("/api/contact", contactRoutes);
+app.use("/api/admin", adminRoutes);
 
 // Centralized error handler
 app.use(errorHandler);

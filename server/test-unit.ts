@@ -3,7 +3,10 @@ import { authService } from "./services/auth.service.js";
 import { bookingService } from "./services/booking.service.js";
 import { serviceService } from "./services/service.service.js";
 import { contactRepository } from "./repositories/inMemory.repository.js";
-import { loginSchema, registerSchema } from "./middleware/validate.js";
+import { loginSchema } from "./middleware/validate.js";
+import { requireAdminAuth } from "./middleware/auth.js";
+import { env } from "./config/env.js";
+import jwt from "jsonwebtoken";
 
 async function runUnitTests() {
   console.log("Starting in-memory service unit tests...\n");
@@ -200,6 +203,95 @@ async function runUnitTests() {
     });
     assert(!!contactMsg.id, "Contact message created with id");
     assert(contactMsg.name === "Tariqul Islam", "Contact message name verified");
+
+    // 14. Admin Authentication Middleware Security Tests
+    const mockReqRes = (headers: Record<string, string> = {}) => {
+      const req: any = { headers };
+      let statusCode = 200;
+      let jsonBody: any = null;
+      let nextCalled = false;
+
+      const res: any = {
+        status(code: number) {
+          statusCode = code;
+          return res;
+        },
+        json(data: any) {
+          jsonBody = data;
+          return res;
+        },
+      };
+
+      const next = () => {
+        nextCalled = true;
+      };
+
+      return { req, res, next, getResult: () => ({ statusCode, jsonBody, nextCalled }) };
+    }
+
+    // 14a. Deny access when no header provided
+    const test1 = mockReqRes({});
+    requireAdminAuth(test1.req, test1.res, test1.next);
+    assert(test1.getResult().statusCode === 401, "requireAdminAuth denies unauthenticated access with 401");
+    assert(!test1.getResult().nextCalled, "requireAdminAuth does not call next() for unauthenticated requests");
+
+    // 14b. Deny access when invalid x-admin-key provided
+    const test2 = mockReqRes({ "x-admin-key": "wrong-key-attempt" });
+    requireAdminAuth(test2.req, test2.res, test2.next);
+    assert(test2.getResult().statusCode === 401, "requireAdminAuth denies invalid x-admin-key with 401");
+
+    // 14c. Deny access when non-admin JWT provided (role: PATIENT)
+    const patientToken = jwt.sign({ sub: "usr_123", role: "PATIENT" }, env.JWT_SECRET);
+    const test3 = mockReqRes({ authorization: `Bearer ${patientToken}` });
+    requireAdminAuth(test3.req, test3.res, test3.next);
+    assert(test3.getResult().statusCode === 401, "requireAdminAuth denies PATIENT role JWT with 401");
+
+    // 14d. Grant access when valid Admin JWT provided (role: ADMIN)
+    const adminToken = jwt.sign({ sub: "admin_123", role: "ADMIN" }, env.JWT_SECRET);
+    const test4 = mockReqRes({ authorization: `Bearer ${adminToken}` });
+    requireAdminAuth(test4.req, test4.res, test4.next);
+    assert(test4.getResult().nextCalled, "requireAdminAuth grants access for valid ADMIN JWT");
+
+    // 14e. Grant access when ADMIN_KEY is configured in env and matches x-admin-key
+    const origAdminKey = env.ADMIN_KEY;
+    const origNodeEnv = env.NODE_ENV;
+    try {
+      (env as any).ADMIN_KEY = "test-secret-admin-key-2026";
+      const test5 = mockReqRes({ "x-admin-key": "test-secret-admin-key-2026" });
+      requireAdminAuth(test5.req, test5.res, test5.next);
+      assert(test5.getResult().nextCalled, "requireAdminAuth grants access when env.ADMIN_KEY matches x-admin-key");
+
+      // 14f. In production, deny access when ADMIN_KEY is missing
+      (env as any).NODE_ENV = "production";
+      (env as any).ADMIN_KEY = "";
+      const test6 = mockReqRes({ "x-admin-key": "test-secret-admin-key-2026" });
+      requireAdminAuth(test6.req, test6.res, test6.next);
+      assert(test6.getResult().statusCode === 401, "requireAdminAuth denies access in production when ADMIN_KEY is unset");
+      assert(
+        test6.getResult().jsonBody?.message?.includes("mandatory in production"),
+        "requireAdminAuth returns mandatory message when ADMIN_KEY unset in production"
+      );
+
+      // 14g. In production, grant access when ADMIN_KEY is configured and matches x-admin-key
+      (env as any).ADMIN_KEY = "production-admin-key-999";
+      const test7 = mockReqRes({ "x-admin-key": "production-admin-key-999" });
+      requireAdminAuth(test7.req, test7.res, test7.next);
+      assert(test7.getResult().nextCalled, "requireAdminAuth grants access in production with valid x-admin-key");
+
+      // 14h. In production, grant access when ADMIN_KEY is configured and Admin JWT is provided
+      const prodAdminToken = jwt.sign({ sub: "prod_admin", role: "ADMIN" }, env.JWT_SECRET);
+      const test8 = mockReqRes({ authorization: `Bearer ${prodAdminToken}` });
+      requireAdminAuth(test8.req, test8.res, test8.next);
+      assert(test8.getResult().nextCalled, "requireAdminAuth grants access in production with valid Admin JWT");
+
+      // 14i. In production, deny access when invalid key is provided
+      const test9 = mockReqRes({ "x-admin-key": "invalid-production-key" });
+      requireAdminAuth(test9.req, test9.res, test9.next);
+      assert(test9.getResult().statusCode === 401, "requireAdminAuth denies invalid key in production");
+    } finally {
+      (env as any).ADMIN_KEY = origAdminKey;
+      (env as any).NODE_ENV = origNodeEnv;
+    }
 
     console.log("\n==========================================");
     if (failed) {
