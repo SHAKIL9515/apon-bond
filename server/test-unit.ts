@@ -3,6 +3,7 @@ import { authService } from "./services/auth.service.js";
 import { bookingService } from "./services/booking.service.js";
 import { serviceService } from "./services/service.service.js";
 import { contactRepository } from "./repositories/inMemory.repository.js";
+import { loginSchema, registerSchema } from "./middleware/validate.js";
 
 async function runUnitTests() {
   console.log("Starting in-memory service unit tests...\n");
@@ -95,18 +96,64 @@ async function runUnitTests() {
     }
     assert(duplicateFailedAsExpected, "Duplicate phone registration rejected with 409");
 
-    // 9. Login Authentication
-    const loginSuccess = await authService.login({
-      phone: "01855443322",
+    // 9. Registration with Email & Duplicate Email Rejection
+    const userWithEmail = await authService.register({
+      fullName: "Farhana Ahmed",
+      phone: "01733221100",
+      email: "farhana.care@example.com",
+      password: "securePassword789!",
+      role: "PATIENT",
+    });
+    assert(userWithEmail.user.fullName === "Farhana Ahmed", "User registered with email successfully");
+    assert(userWithEmail.user.email === "farhana.care@example.com", "User email saved correctly");
+
+    let duplicateEmailFailed = false;
+    try {
+      await authService.register({
+        fullName: "Fake Farhana",
+        phone: "01744556677",
+        email: "farhana.care@example.com",
+        password: "somePassword123!",
+      });
+    } catch (e: any) {
+      duplicateEmailFailed = e.status === 409;
+    }
+    assert(duplicateEmailFailed, "Duplicate email registration rejected with 409");
+
+    // 10. Login Authentication with Phone
+    const loginWithPhone = await authService.login({
+      identifier: "01855443322",
       password: "secretPassword123!",
     });
-    assert(loginSuccess.user.fullName === "Kamal Hossain", "Login succeeds with correct password");
-    assert(!!loginSuccess.token, "Login returns JWT token");
+    assert(loginWithPhone.user.fullName === "Kamal Hossain", "Login succeeds with phone number");
+    assert(!!loginWithPhone.token, "Login with phone returns JWT token");
+
+    // 11. Login Authentication with Email
+    const loginWithEmail = await authService.login({
+      identifier: "farhana.care@example.com",
+      password: "securePassword789!",
+    });
+    assert(loginWithEmail.user.fullName === "Farhana Ahmed", "Login succeeds with email address");
+    assert(!!loginWithEmail.token, "Login with email returns JWT token");
+
+    // Case-insensitive email login
+    const loginWithUpperEmail = await authService.login({
+      identifier: "FARHANA.CARE@EXAMPLE.COM",
+      password: "securePassword789!",
+    });
+    assert(loginWithUpperEmail.user.fullName === "Farhana Ahmed", "Login succeeds with uppercase email (case-insensitive)");
+
+    // Normalized phone login (with +880 prefix)
+    const loginWithPrefix = await authService.login({
+      identifier: "+8801855443322",
+      password: "secretPassword123!",
+    });
+    assert(loginWithPrefix.user.fullName === "Kamal Hossain", "Login succeeds with +880 prefix phone number");
 
     let wrongPasswordFailed = false;
     try {
       await authService.login({
-        phone: "01855443322",
+        identifier: "farhana.care@example.com",
         password: "WRONG_PASSWORD",
       });
     } catch (e: any) {
@@ -114,7 +161,38 @@ async function runUnitTests() {
     }
     assert(wrongPasswordFailed, "Login with wrong password rejected with 401");
 
-    // 10. Contact Message
+    // 12. Dynamic Validation Tests (Zod schemas)
+    const validEmailLogin = loginSchema.safeParse({
+      identifier: "user@example.com",
+      password: "somepassword",
+    });
+    assert(validEmailLogin.success, "loginSchema accepts valid email address");
+
+    const validPhoneLogin = loginSchema.safeParse({
+      identifier: "01712345678",
+      password: "somepassword",
+    });
+    assert(validPhoneLogin.success, "loginSchema accepts valid Bangladesh phone number");
+
+    const invalidEmailLogin = loginSchema.safeParse({
+      identifier: "invalid-email@",
+      password: "somepassword",
+    });
+    assert(!invalidEmailLogin.success, "loginSchema rejects invalid email format");
+
+    const invalidPhoneLogin = loginSchema.safeParse({
+      identifier: "12345",
+      password: "somepassword",
+    });
+    assert(!invalidPhoneLogin.success, "loginSchema rejects invalid phone format");
+
+    const emptyLogin = loginSchema.safeParse({
+      identifier: "",
+      password: "somepassword",
+    });
+    assert(!emptyLogin.success, "loginSchema rejects empty identifier");
+
+    // 13. Contact Message
     const contactMsg = await contactRepository.create({
       name: "Tariqul Islam",
       phone: "01611223344",
@@ -128,7 +206,7 @@ async function runUnitTests() {
       console.error("❌ UNIT TESTS FAILED!");
       process.exit(1);
     } else {
-      console.log("🎉 ALL 17 UNIT TEST ASSERTIONS PASSED!");
+      console.log("🎉 ALL UNIT TEST ASSERTIONS PASSED!");
       console.log("==========================================\n");
       process.exit(0);
     }

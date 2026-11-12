@@ -77,6 +77,16 @@ class InMemoryBookingRepository implements IBookingRepository {
   }
 }
 
+function normalizeBDPhone(phone: string): string {
+  let cleaned = phone.replace(/[\s-]/g, "");
+  if (cleaned.startsWith("+880")) {
+    cleaned = "0" + cleaned.slice(4);
+  } else if (cleaned.startsWith("880") && cleaned.length === 13) {
+    cleaned = "0" + cleaned.slice(3);
+  }
+  return cleaned;
+}
+
 class InMemoryUserRepository implements IUserRepository {
   private users: User[] = [];
 
@@ -85,19 +95,37 @@ class InMemoryUserRepository implements IUserRepository {
       id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       createdAt: new Date(),
       ...data,
+      phone: normalizeBDPhone(data.phone),
+      email: data.email ? data.email.toLowerCase().trim() : undefined,
     };
     this.users.push(user);
     return user;
   }
 
   async findByPhone(phone: string): Promise<User | null> {
-    // Normalize phone (strip whitespace and common prefixes)
-    const normalized = phone.replace(/[\s-]/g, "");
+    const normalized = normalizeBDPhone(phone);
     return (
       this.users.find(
-        (u) => u.phone.replace(/[\s-]/g, "") === normalized,
+        (u) => normalizeBDPhone(u.phone) === normalized,
       ) || null
     );
+  }
+
+  async findByEmail(email: string): Promise<User | null> {
+    const normalized = email.toLowerCase().trim();
+    return (
+      this.users.find(
+        (u) => u.email && u.email.toLowerCase().trim() === normalized,
+      ) || null
+    );
+  }
+
+  async findByIdentifier(identifier: string): Promise<User | null> {
+    const trimmed = identifier.trim();
+    if (trimmed.includes("@")) {
+      return this.findByEmail(trimmed);
+    }
+    return this.findByPhone(trimmed);
   }
 
   async findById(id: string): Promise<User | null> {

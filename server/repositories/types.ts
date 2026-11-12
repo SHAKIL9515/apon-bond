@@ -7,6 +7,7 @@ export interface User {
   id: string;
   fullName: string;
   phone: string;
+  email?: string;
   passwordHash: string;
   role: Role;
   createdAt: Date;
@@ -48,6 +49,8 @@ export interface IBookingRepository {
 export interface IUserRepository {
   create(data: Omit<User, "id" | "createdAt">): Promise<User>;
   findByPhone(phone: string): Promise<User | null>;
+  findByEmail(email: string): Promise<User | null>;
+  findByIdentifier(identifier: string): Promise<User | null>;
   findById(id: string): Promise<User | null>;
 }
 

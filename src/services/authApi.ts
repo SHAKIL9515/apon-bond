@@ -3,12 +3,14 @@ import { request } from "./api";
 export interface RegisterInput {
   fullName: string;
   phone: string;
+  email?: string;
   password: string;
   role?: "PATIENT" | "NURSE";
 }
 
 export interface LoginInput {
-  phone: string;
+  identifier?: string;
+  phone?: string;
   password: string;
 }
 
@@ -16,6 +18,7 @@ export interface AuthUser {
   id: string;
   fullName: string;
   phone: string;
+  email?: string;
   role: "PATIENT" | "NURSE" | "ADMIN";
   createdAt: string;
 }
@@ -40,9 +43,14 @@ export async function registerUser(input: RegisterInput): Promise<AuthResult> {
 }
 
 export async function loginUser(input: LoginInput): Promise<AuthResult> {
+  const payload = {
+    identifier: (input.identifier || input.phone || "").trim(),
+    password: input.password,
+  };
+
   const res = await request<AuthResult>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify(input),
+    body: JSON.stringify(payload),
   });
 
   if (!res.data) {

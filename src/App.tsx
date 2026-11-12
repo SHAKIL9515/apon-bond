@@ -452,15 +452,40 @@ export default function App() {
 
     const form = e.currentTarget;
     const formData = new FormData(form);
-    const phone = (formData.get("phone") as string)?.trim() || "";
-    const password = (formData.get("password") as string)?.trim() || "";
-    const fullName = (formData.get("name") as string)?.trim() || "";
 
     try {
       if (mode === "signup") {
+        const phone = (formData.get("phone") as string)?.trim() || "";
+        const email = (formData.get("email") as string)?.trim() || undefined;
+        const password = (formData.get("password") as string)?.trim() || "";
+        const fullName = (formData.get("name") as string)?.trim() || "";
+
+        // Client-side dynamic validation
+        const bdRegex = /^(?:\+?880|0)1[3-9]\d{8}$/;
+        if (!bdRegex.test(phone.replace(/[\s-]/g, ""))) {
+          setAuthError(
+            t(
+              "Enter a valid Bangladesh mobile number (e.g. 01712345678).",
+              "সঠিক বাংলাদেশি মোবাইল নম্বর লিখুন (যেমন: 01712345678)।",
+            ),
+          );
+          return;
+        }
+
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          setAuthError(
+            t(
+              "Enter a valid email address (e.g. user@gmail.com).",
+              "সঠিক ইমেল ঠিকানা লিখুন (যেমন: user@gmail.com)।",
+            ),
+          );
+          return;
+        }
+
         const result = await registerUser({
           fullName: fullName || "Care Recipient",
           phone,
+          email,
           password,
           role: isNurse ? "NURSE" : "PATIENT",
         });
@@ -471,7 +496,46 @@ export default function App() {
         } catch {}
         setSubmitted(true);
       } else {
-        const result = await loginUser({ phone, password });
+        const identifier =
+          ((formData.get("identifier") as string) || (formData.get("phone") as string))?.trim() || "";
+        const password = (formData.get("password") as string)?.trim() || "";
+
+        if (!identifier) {
+          setAuthError(
+            t(
+              "Phone number or email address is required.",
+              "ফোন নম্বর বা ইমেল ঠিকানা আবশ্যক।",
+            ),
+          );
+          return;
+        }
+
+        // Dynamic validation: email vs phone
+        if (identifier.includes("@")) {
+          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+          if (!emailRegex.test(identifier)) {
+            setAuthError(
+              t(
+                "Enter a valid email address (e.g. user@gmail.com).",
+                "সঠিক ইমেল ঠিকানা লিখুন (যেমন: user@gmail.com)।",
+              ),
+            );
+            return;
+          }
+        } else {
+          const bdRegex = /^(?:\+?880|0)1[3-9]\d{8}$/;
+          if (!bdRegex.test(identifier.replace(/[\s-]/g, ""))) {
+            setAuthError(
+              t(
+                "Enter a valid Bangladesh mobile number (e.g. 01712345678) or email.",
+                "সঠিক বাংলাদেশি মোবাইল নম্বর (যেমন: 01712345678) বা ইমেল লিখুন।",
+              ),
+            );
+            return;
+          }
+        }
+
+        const result = await loginUser({ identifier, password });
         setCurrentUser(result.user);
         try {
           localStorage.setItem("apon-bond-user", JSON.stringify(result.user));
@@ -1379,18 +1443,44 @@ export default function App() {
                     />
                   </label>
                 )}
-                <label>
-                  {t("Phone number", "ফোন নম্বর")}
-                  <input
-                    name="phone"
-                    type="tel"
-                    autoComplete="tel"
-                    placeholder="01XXXXXXXXX"
-                    pattern="(?:\\+?880|0)1[3-9][0-9]{8}"
-                    title="Enter a valid Bangladesh mobile number, such as 01712345678"
-                    required
-                  />
-                </label>
+                {modal.type === "account" && modal.mode === "signin" ? (
+                  <label>
+                    {t("Phone number or email address", "ফোন নম্বর বা ইমেল ঠিকানা")}
+                    <input
+                      name="identifier"
+                      type="text"
+                      autoComplete="username"
+                      placeholder={t("01XXXXXXXXX or user@gmail.com", "01XXXXXXXXX বা user@gmail.com")}
+                      required
+                    />
+                  </label>
+                ) : (
+                  <>
+                    <label>
+                      {t("Phone number", "ফোন নম্বর")}
+                      <input
+                        name="phone"
+                        type="tel"
+                        autoComplete="tel"
+                        placeholder="01XXXXXXXXX"
+                        pattern="(?:\\+?880|0)1[3-9][0-9]{8}"
+                        title="Enter a valid Bangladesh mobile number, such as 01712345678"
+                        required
+                      />
+                    </label>
+                    {modal.type === "account" && modal.mode === "signup" && (
+                      <label>
+                        {t("Email address (optional)", "ইমেল ঠিকানা (ঐচ্ছিক)")}
+                        <input
+                          name="email"
+                          type="email"
+                          autoComplete="email"
+                          placeholder={t("user@gmail.com", "user@gmail.com")}
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
                 {modal.type === "booking" ? (
                   <>
                     <label>

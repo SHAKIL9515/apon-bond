@@ -11,18 +11,54 @@ export const registerSchema = z.object({
   phone: z
     .string()
     .regex(bdPhoneRegex, "Enter a valid Bangladesh phone number (e.g. 01712345678)"),
+  email: z
+    .string()
+    .email("Enter a valid email address (e.g. user@gmail.com)")
+    .optional()
+    .or(z.literal("")),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters long"),
   role: z.enum(["PATIENT", "NURSE"]).default("PATIENT"),
 });
 
-export const loginSchema = z.object({
-  phone: z
-    .string()
-    .regex(bdPhoneRegex, "Enter a valid Bangladesh phone number"),
-  password: z.string().min(1, "Password is required"),
-});
+export const loginSchema = z
+  .object({
+    identifier: z.string().optional(),
+    phone: z.string().optional(),
+    password: z.string().min(1, "Password is required"),
+  })
+  .superRefine((data, ctx) => {
+    const raw = (data.identifier || data.phone || "").trim();
+    if (!raw) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Phone number or email address is required",
+        path: ["identifier"],
+      });
+      return;
+    }
+
+    if (raw.includes("@")) {
+      const emailResult = z.string().email().safeParse(raw);
+      if (!emailResult.success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Enter a valid email address (e.g. user@gmail.com)",
+          path: ["identifier"],
+        });
+      }
+    } else {
+      const cleaned = raw.replace(/[\s-]/g, "");
+      if (!bdPhoneRegex.test(cleaned)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Enter a valid Bangladesh mobile number (e.g. 01712345678)",
+          path: ["identifier"],
+        });
+      }
+    }
+  });
 
 export const bookingSchema = z.object({
   patientName: z
