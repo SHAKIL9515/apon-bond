@@ -1,0 +1,10 @@
+{
+  "description": "Connects Bangladeshi families with professional home nursing and caregiving services, making it easy to explore care options and book support for loved ones.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

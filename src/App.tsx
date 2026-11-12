@@ -1,0 +1,1469 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { fetchCategories, fetchServices, type Category, type Service } from "./services/serviceApi";
+import { submitBooking, type Booking } from "./services/bookingApi";
+import { loginUser, registerUser, type AuthUser } from "./services/authApi";
+
+type IconName =
+  | "heart"
+  | "arrow"
+  | "phone"
+  | "whatsapp"
+  | "check"
+  | "shield"
+  | "clock"
+  | "pin"
+  | "user"
+  | "menu"
+  | "close"
+  | "plus"
+  | "file"
+  | "info"
+  | "mail"
+  | "sun"
+  | "moon";
+function Icon({
+  name,
+  size = 20,
+  className = "",
+}: {
+  name: IconName;
+  size?: number;
+  className?: string;
+}) {
+  const paths: Record<IconName, ReactNode> = {
+    sun: (
+      <>
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+      </>
+    ),
+    moon: <path d="M20.8 13a9 9 0 0 1-9.8-9.8A9 9 0 1 0 20.8 13Z" />,
+    heart: (
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" />
+    ),
+    arrow: (
+      <>
+        <path d="M4 12h16M14 6l6 6-6 6" />
+      </>
+    ),
+    phone: <path d="m7 3 3 5-2.4 2.4a15 15 0 0 0 6 6L16 14l5 3-1 4C10 22 2 14 3 4l4-1Z" />,
+    whatsapp: (
+      <>
+        <path d="M21 11.5a9 9 0 0 1-13.4 7.9L3 21l1.6-4.6A9 9 0 1 1 21 11.5Z" />
+        <path d="m8 7 2 3-1 1c.8 1.7 2 2.9 3.7 3.7l1.3-1.2 3 1.5c-1 4-8.5.2-10-5C6.5 8.5 7 7.5 8 7Z" />
+      </>
+    ),
+    check: <path d="m5 12 4 4L19 6" />,
+    shield: (
+      <>
+        <path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z" />
+        <path d="m8 12 3 3 5-6" />
+      </>
+    ),
+    clock: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </>
+    ),
+    pin: (
+      <>
+        <path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z" />
+        <circle cx="12" cy="10" r="2.5" />
+      </>
+    ),
+    user: (
+      <>
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
+      </>
+    ),
+    menu: <path d="M4 6h16M4 12h16M4 18h16" />,
+    close: <path d="m6 6 12 12M18 6 6 18" />,
+    plus: <path d="M12 4v16M4 12h16" />,
+    file: (
+      <>
+        <path d="M14 3H5v18h14V8l-5-5Z" />
+        <path d="M14 3v5h5M8 12h8M8 16h6" />
+      </>
+    ),
+    info: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v6M12 7v.1" />
+      </>
+    ),
+    mail: (
+      <>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="m3 6 9 7 9-7" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      {paths[name]}
+    </svg>
+  );
+}
+
+function Logo({ headerWordmark = false }: { headerWordmark?: boolean }) {
+  return (
+    <a href="#home" className="logo" aria-label="Apon Bond home">
+      <span className="logo-mark">
+        <Icon name="heart" size={35} />
+        <span>+</span>
+      </span>
+      <span className={headerWordmark ? "header-logo-wordmark" : undefined}>
+        Apon<span className="logo-blue">Bond</span>
+        <small>HOME CARE. HEARTFELT.</small>
+      </span>
+    </a>
+  );
+}
+
+const images = {
+  hero: "/images/home-care.jpg",
+  nurse: "/images/nursing.jpg",
+  patient: "/images/patient-care.jpg",
+  elderly: "/images/elderly-care.jpg",
+  baby: "/images/mother-baby.jpg",
+};
+const initialCategories: Category[] = [
+  { id: "cat-1", name: "Home Nursing", bn: "হোম নার্সিং", image: images.nurse, icon: "plus" },
+  { id: "cat-2", name: "Patient Care", bn: "রোগীর যত্ন", image: images.patient, icon: "heart" },
+  { id: "cat-3", name: "Elderly Care", bn: "প্রবীণদের যত্ন", image: images.elderly, icon: "shield" },
+  { id: "cat-4", name: "Baby & Mother Care", bn: "মা ও শিশুর যত্ন", image: images.baby, icon: "heart" },
+  {
+    id: "cat-5",
+    name: "Post-operative Care",
+    bn: "অপারেশন পরবর্তী যত্ন",
+    image: images.hero,
+    icon: "plus",
+  },
+];
+const initialServices: Service[] = [
+  {
+    id: "srv-1",
+    title: "Professional Home Nursing",
+    bn: "পেশাদার হোম নার্সিং",
+    category: "Home Nursing",
+    image: images.nurse,
+    description:
+      "Expert nursing, medication support, and everyday medical care in the comfort of home.",
+    bnDescription: "নিজের বাড়িতেই পেশাদার নার্সিং, ওষুধ ব্যবস্থাপনা ও প্রতিদিনের চিকিৎসাসেবা।",
+    price: "1,200",
+    duration: "12-hour shift",
+    bnDuration: "১২ ঘণ্টার শিফট",
+    tag: "Most popular",
+    includes: [
+      "Qualified nursing support",
+      "Vital signs monitoring",
+      "Medication assistance",
+      "Daily care updates",
+    ],
+  },
+  {
+    id: "srv-2",
+    title: "Compassionate Elderly Care",
+    bn: "প্রবীণদের জন্য আন্তরিক যত্ন",
+    category: "Elderly Care",
+    image: images.hero,
+    description:
+      "Thoughtful companionship and personal assistance to help your loved ones live well.",
+    bnDescription: "আপনার প্রিয়জনের সুন্দর জীবনযাপনে আন্তরিক সঙ্গ ও ব্যক্তিগত সহায়তা।",
+    price: "900",
+    duration: "12-hour shift",
+    bnDuration: "১২ ঘণ্টার শিফট",
+    tag: "Family favourite",
+    includes: [
+      "Personal hygiene assistance",
+      "Mobility and meal support",
+      "Friendly companionship",
+      "Family care updates",
+    ],
+  },
+  {
+    id: "srv-3",
+    title: "Baby & Mother Care",
+    bn: "মা ও শিশুর যত্ন",
+    category: "Baby & Mother Care",
+    image: images.baby,
+    description:
+      "A gentle, helping hand for new mothers and their little ones, every step of the way.",
+    bnDescription: "নতুন মা ও শিশুর প্রতিটি ধাপে মমতাময় যত্ন ও প্রয়োজনীয় সহায়তা।",
+    price: "1,500",
+    duration: "12-hour shift",
+    bnDuration: "১২ ঘণ্টার শিফট",
+    tag: "",
+    includes: [
+      "Newborn care assistance",
+      "Mother’s daily wellbeing",
+      "Feeding support",
+      "Hygiene and comfort care",
+    ],
+  },
+  {
+    id: "srv-4",
+    title: "Dedicated Patient Care",
+    bn: "নিবেদিত রোগীসেবা",
+    category: "Patient Care",
+    image: images.patient,
+    description: "Attentive daily support for recovery, comfort, and peace of mind at home.",
+    bnDescription: "বাড়িতে সুস্থতা, আরাম ও মানসিক প্রশান্তির জন্য প্রতিদিনের যত্ন।",
+    price: "1,000",
+    duration: "12-hour shift",
+    bnDuration: "১২ ঘণ্টার শিফট",
+    tag: "",
+    includes: [
+      "Daily living assistance",
+      "Meal and mobility support",
+      "Recovery companionship",
+      "Family updates",
+    ],
+  },
+  {
+    id: "srv-5",
+    title: "Post-operative Recovery Care",
+    bn: "অপারেশন পরবর্তী সেবা",
+    category: "Post-operative Care",
+    image: images.elderly,
+    description: "Supportive care after a hospital stay, tailored to your doctor’s recovery plan.",
+    bnDescription: "হাসপাতাল থেকে ফেরার পর চিকিৎসকের পরামর্শ অনুযায়ী সুস্থতার সহায়তা।",
+    price: "1,400",
+    duration: "12-hour shift",
+    bnDuration: "১২ ঘণ্টার শিফট",
+    tag: "",
+    includes: [
+      "Recovery plan assistance",
+      "Personal care support",
+      "Mobility assistance",
+      "Wellbeing monitoring",
+    ],
+  },
+];
+type ModalState =
+  | { type: "booking"; service?: Service }
+  | { type: "details"; service: Service }
+  | { type: "account"; mode: "signin" | "signup"; nurse?: boolean }
+  | { type: "info"; title: string; content: string };
+
+function Modal({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="modal"
+      onCancel={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      aria-labelledby="modal-title"
+    >
+      <div className="modal-inner">
+        <button className="icon-button modal-close" onClick={onClose} aria-label="Close dialog">
+          <Icon name="close" />
+        </button>
+        <span className="eyebrow">APON BOND · CARE AT HOME</span>
+        <h2 id="modal-title">{title}</h2>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+  );
+  const [lang, setLang] = useState<"en" | "bn">("en");
+  const [menu, setMenu] = useState(false);
+  const [filter, setFilter] = useState("All");
+  const [showAll, setShowAll] = useState(false);
+  const [modal, setModal] = useState<ModalState | null>(null);
+  const [submitted, setSubmitted] = useState(false);
+  const [categories, setCategories] = useState<Category[]>(initialCategories);
+  const [services, setServices] = useState<Service[]>(initialServices);
+
+  const [bookingLoading, setBookingLoading] = useState(false);
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
+
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
+    try {
+      const saved = localStorage.getItem("apon-bond-user");
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const carousel = useRef<HTMLDivElement>(null);
+  const paused = useRef(false);
+  const bn = lang === "bn";
+  const t = (en: string, bangla: string) => (bn ? bangla : en);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchCategories()
+      .then((cats) => {
+        if (mounted && cats.length > 0) setCategories(cats);
+      })
+      .catch(() => {});
+
+    fetchServices()
+      .then((srvs) => {
+        if (mounted && srvs.length > 0) setServices(srvs);
+      })
+      .catch(() => {});
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", theme === "dark" ? "#0b1424" : "#F0F9FF");
+    try {
+      localStorage.setItem("apon-bond-theme", theme);
+    } catch {
+      // Theme switching still works when browser storage is unavailable.
+    }
+  }, [theme]);
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+  useEffect(() => {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const interval = window.setInterval(() => {
+      const el = carousel.current;
+      if (!el || paused.current || reduced.matches || document.hidden) return;
+      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 5;
+      el.scrollTo({
+        left: atEnd ? 0 : el.scrollLeft + (el.firstElementChild?.clientWidth ?? 280) + 22,
+        behavior: "smooth",
+      });
+    }, 5500);
+    return () => clearInterval(interval);
+  }, []);
+
+  function open(value: ModalState) {
+    setSubmitted(false);
+    setBookingError(null);
+    setAuthError(null);
+    setConfirmedBooking(null);
+    setModal(value);
+    setMenu(false);
+  }
+
+  async function handleBookingSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBookingLoading(true);
+    setBookingError(null);
+
+    const form = e.currentTarget;
+    const formData = new FormData(form);
+    const patientName = (formData.get("name") as string)?.trim() || "";
+    const patientPhone = (formData.get("phone") as string)?.trim() || "";
+    const serviceTitle = (formData.get("service") as string)?.trim() || "";
+    const preferredDate = (formData.get("date") as string)?.trim() || "";
+    const area = (formData.get("area") as string)?.trim() || "";
+
+    try {
+      const response = await submitBooking({
+        patientName,
+        patientPhone,
+        serviceTitle,
+        preferredDate,
+        area,
+      });
+      setConfirmedBooking(response.booking);
+      setSubmitted(true);
+    } catch (err: any) {
+      setBookingError(
+        err.message ||
+          t(
+            "Failed to submit care request. Please verify your phone number and details.",
+            "সেবার অনুরোধ পাঠানো যায়নি। আপনার ফোন নম্বর ও তথ্য পুনরায় যাচাই করুন।",
+          ),
+      );
+    } finally {
+      setBookingLoading(false);
+    }
+  }
+
+  async function handleAuthSubmit(
+    e: React.FormEvent<HTMLFormElement>,
+    mode: "signin" | "signup",
+    isNurse?: boolean,
+  ) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthError(null);
+
+    const form = e.currentTarget;
+    const formData = new FormData(form);
+    const phone = (formData.get("phone") as string)?.trim() || "";
+    const password = (formData.get("password") as string)?.trim() || "";
+    const fullName = (formData.get("name") as string)?.trim() || "";
+
+    try {
+      if (mode === "signup") {
+        const result = await registerUser({
+          fullName: fullName || "Care Recipient",
+          phone,
+          password,
+          role: isNurse ? "NURSE" : "PATIENT",
+        });
+        setCurrentUser(result.user);
+        try {
+          localStorage.setItem("apon-bond-user", JSON.stringify(result.user));
+          localStorage.setItem("apon-bond-token", result.token);
+        } catch {}
+        setSubmitted(true);
+      } else {
+        const result = await loginUser({ phone, password });
+        setCurrentUser(result.user);
+        try {
+          localStorage.setItem("apon-bond-user", JSON.stringify(result.user));
+          localStorage.setItem("apon-bond-token", result.token);
+        } catch {}
+        setSubmitted(true);
+      }
+    } catch (err: any) {
+      setAuthError(
+        err.message ||
+          t(
+            "Authentication failed. Please verify your credentials.",
+            "প্রবেশ ব্যর্থ হয়েছে। সঠিক তথ্য প্রদান করুন।",
+          ),
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+  function chooseCategory(category: string) {
+    setFilter(category);
+    setShowAll(true);
+    document.getElementById("services")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function slide(direction: number) {
+    const el = carousel.current;
+    if (!el) return;
+    const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 5;
+    el.scrollTo({
+      left:
+        direction > 0 && atEnd
+          ? 0
+          : direction < 0 && el.scrollLeft < 5
+            ? el.scrollWidth
+            : el.scrollLeft + direction * ((el.firstElementChild?.clientWidth ?? 280) + 22),
+      behavior: "smooth",
+    });
+  }
+  const info = (title: string, content: string) => open({ type: "info", title, content });
+  const nav = [
+    { label: t("Home", "হোম"), href: "#home" },
+    { label: t("About", "আমাদের সম্পর্কে"), href: "#about" },
+    {
+      label: t("Offers", "অফার"),
+      action: () =>
+        info(
+          t("Care made more accessible", "সবার জন্য সহজ সেবা"),
+          t(
+            "Explore our service cards for indicative starting prices. Final pricing depends on your care needs, location, and shift. No promotional offers are currently listed in this preview.",
+            "সেবার প্রাথমিক মূল্য কার্ডে দেখুন। চূড়ান্ত মূল্য নির্ভর করবে সেবার ধরন, স্থান ও শিফটের ওপর। এই প্রিভিউতে বর্তমানে কোনো বিশেষ অফার নেই।",
+          ),
+        ),
+    },
+    {
+      label: t("Nurse", "নার্স"),
+      action: () => open({ type: "account", mode: "signup", nurse: true }),
+    },
+    { label: t("Service Category", "সেবার বিভাগ"), href: "#categories" },
+    { label: t("Package Price", "প্যাকেজ মূল্য"), href: "#services" },
+    { label: t("Contact", "যোগাযোগ"), href: "#contact" },
+  ];
+  const filteredServices =
+    filter === "All"
+      ? services.slice(0, showAll ? services.length : 3)
+      : services.filter((s) => s.category === filter);
+  return (
+    <>
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <header id="home">
+        <div className="utility-bar">
+          <div className="container utility-inner">
+            <span>
+              <Icon name="heart" size={14} />
+              {t("A little care. A world of difference.", "একটু যত্নে, অনেকটা ভালো থাকা।")}
+            </span>
+            <div className="utility-actions">
+              <button
+                className="theme-switch"
+                role="switch"
+                aria-checked={theme === "dark"}
+                aria-label={t("Dark mode", "ডার্ক মোড")}
+                title={
+                  theme === "light"
+                    ? t("Switch to dark mode", "ডার্ক মোড চালু করুন")
+                    : t("Switch to light mode", "লাইট মোড চালু করুন")
+                }
+                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+              >
+                <span className={theme === "light" ? "theme-option selected" : "theme-option"}>
+                  <Icon name="sun" size={16} />
+                </span>
+                <span className={theme === "dark" ? "theme-option selected" : "theme-option"}>
+                  <Icon name="moon" size={16} />
+                </span>
+              </button>
+              <div className="language-switch" aria-label="Choose language">
+                <button aria-pressed={!bn} onClick={() => setLang("en")}>
+                  EN
+                </button>
+                <span>/</span>
+                <button aria-pressed={bn} onClick={() => setLang("bn")}>
+                  বাংলা
+                </button>
+              </div>
+              <span className="utility-divider" />
+              <button
+                className="login-link"
+                onClick={() => {
+                  if (currentUser) {
+                    if (
+                      confirm(
+                        t(
+                          `Signed in as ${currentUser.fullName} (${currentUser.role}). Sign out?`,
+                          `${currentUser.fullName} (${currentUser.role}) হিসেবে লগইন আছেন। লগআউট করতে চান?`,
+                        ),
+                      )
+                    ) {
+                      setCurrentUser(null);
+                      try {
+                        localStorage.removeItem("apon-bond-user");
+                        localStorage.removeItem("apon-bond-token");
+                      } catch {}
+                    }
+                  } else {
+                    open({ type: "account", mode: "signin" });
+                  }
+                }}
+                title={
+                  currentUser
+                    ? t("Signed in. Click to log out", "লগইন আছেন। লগআউট করতে ক্লিক করুন")
+                    : t("Login / Register", "লগইন / রেজিস্টার")
+                }
+              >
+                <Icon name="user" size={14} />
+                <span>
+                  {currentUser
+                    ? currentUser.fullName.split(" ")[0]
+                    : t("Login / Register", "লগইন / রেজিস্টার")}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="container navigation">
+          <Logo headerWordmark />
+          <nav className="desktop-nav" aria-label="Main navigation">
+            {nav.map((item, i) =>
+              item.href ? (
+                <a key={i} href={item.href} className={i === 0 ? "active" : ""}>
+                  {item.label}
+                </a>
+              ) : (
+                <button key={i} onClick={item.action}>
+                  {item.label}
+                </button>
+              ),
+            )}
+          </nav>
+          <div className="header-contact">
+            <button
+              className="button whatsapp-button"
+              aria-label="Contact on WhatsApp"
+              onClick={() =>
+                info(
+                  "WhatsApp",
+                  t(
+                    "Chat with our care team on WhatsApp. A verified company WhatsApp number is needed to enable this contact link before launch.",
+                    "হোয়াটসঅ্যাপে আমাদের কেয়ার টিমের সঙ্গে কথা বলুন। এই লিঙ্ক চালু করতে প্রতিষ্ঠানের যাচাইকৃত নম্বর প্রয়োজন।",
+                  ),
+                )
+              }
+            >
+              <Icon name="whatsapp" size={19} />
+              <span>WhatsApp</span>
+            </button>
+          </div>
+          <button
+            className="icon-button mobile-toggle"
+            aria-label={menu ? "Close menu" : "Open menu"}
+            aria-expanded={menu}
+            aria-controls="mobile-nav"
+            onClick={() => setMenu(!menu)}
+          >
+            <Icon name={menu ? "close" : "menu"} size={25} />
+          </button>
+        </div>
+        {menu && (
+          <nav id="mobile-nav" className="mobile-nav" aria-label="Mobile navigation">
+            {nav.map((item, i) =>
+              item.href ? (
+                <a key={i} href={item.href} onClick={() => setMenu(false)}>
+                  {item.label}
+                </a>
+              ) : (
+                <button key={i} onClick={item.action}>
+                  {item.label}
+                </button>
+              ),
+            )}
+            <button onClick={() => open({ type: "booking" })}>
+              {t("Book a Service", "সেবা বুক করুন")}
+              <Icon name="arrow" size={16} />
+            </button>
+          </nav>
+        )}
+      </header>
+
+      <main id="main">
+        <section className="hero" aria-labelledby="hero-title">
+          <div className="container hero-grid">
+            <div className="hero-visual">
+              <div className="hero-photo-wrap">
+                <img
+                  className="hero-photo"
+                  src={images.hero}
+                  alt="A female care professional sharing a warm moment with an elderly patient"
+                  fetchPriority="high"
+                />
+                <div className="photo-label">
+                  <span className="live-dot" />
+                  {t("Compassion in every moment", "প্রতিটি মুহূর্তে আন্তরিকতা")}
+                </div>
+              </div>
+              <div className="care-badge">
+                <span className="badge-icon">
+                  <Icon name="shield" size={26} />
+                </span>
+                <div>
+                  <strong>{t("Professional care.", "পেশাদার সেবা।")}</strong>
+                  <span>{t("A personal touch.", "আপনজনের ছোঁয়া।")}</span>
+                </div>
+                <span className="badge-check">
+                  <Icon name="check" size={12} />
+                </span>
+              </div>
+              <span className="visual-cross cross-one">+</span>
+              <span className="visual-cross cross-two">+</span>
+              <div className="dot-pattern" />
+            </div>
+            <div className="hero-content">
+              <span className="eyebrow">
+                <span className="small-line" />
+                {t("YOUR FAMILY. OUR PRIORITY.", "আপনার পরিবার। আমাদের অগ্রাধিকার।")}
+              </span>
+              <h1 id="hero-title">
+                {t("Care That Feels", "যে যত্নে পাবেন")}
+                <br />
+                {t("Like", "পরিবারের")}{" "}
+                <span>
+                  {t("Family.", "ভালোবাসা।")}
+                  <svg
+                    className="headline-underline"
+                    viewBox="0 0 200 12"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M3 9Q95-4 197 5"
+                      stroke="#7dd3fc"
+                      strokeWidth="5"
+                      fill="none"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </span>
+              </h1>
+              <h2>
+                {t(
+                  "Professional Home Nursing & Caregiving Services for Your Loved Ones.",
+                  "আপনার প্রিয়জনের জন্য পেশাদার হোম নার্সিং ও কেয়ারগিভিং সেবা।",
+                )}
+              </h2>
+              <p>
+                {t(
+                  "Because home is where healing begins. We bring skilled hands and caring hearts to your doorstep, so your family feels safe, supported, and truly at home.",
+                  "কারণ সুস্থতার শুরু নিজের ঘর থেকেই। দক্ষ হাত ও মমতাময় মন নিয়ে আমরা আপনার পাশে—যেন আপনার পরিবার থাকে নিরাপদ, নিশ্চিন্ত ও আপনজনের যত্নে।",
+                )}
+              </p>
+              <button
+                className="button button-primary hero-cta"
+                onClick={() => open({ type: "booking" })}
+              >
+                {t("Book a Service", "সেবা বুক করুন")}
+                <Icon name="arrow" size={19} />
+              </button>
+              <div className="hero-assurances">
+                <span>
+                  <Icon name="shield" size={16} />
+                  {t("Qualified caregivers", "দক্ষ কেয়ারগিভার")}
+                </span>
+                <span>
+                  <Icon name="clock" size={16} />
+                  {t("Care around the clock", "দিনরাত যত্ন")}
+                </span>
+              </div>
+              <div className="nurse-invite">
+                <span className="nurse-icon">
+                  <Icon name="plus" size={21} />
+                </span>
+                <div>
+                  <strong>{t("Become a Nurse", "নার্স হিসেবে যোগ দিন")}</strong>
+                  <p>{t("Turn your compassion into a calling.", "মমতাকে পেশায় রূপ দিন।")}</p>
+                </div>
+                <div className="nurse-actions">
+                  <button onClick={() => open({ type: "account", mode: "signin", nurse: true })}>
+                    {t("Sign In", "সাইন ইন")}
+                  </button>
+                  <span>/</span>
+                  <button onClick={() => open({ type: "account", mode: "signup", nurse: true })}>
+                    {t("Sign Up", "সাইন আপ")}
+                    <Icon name="arrow" size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section
+          id="categories"
+          className="categories section-space"
+          aria-labelledby="categories-title"
+        >
+          <div className="container">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">
+                  {t("CARE FOR EVERY CHAPTER", "জীবনের প্রতিটি অধ্যায়ে যত্ন")}
+                </span>
+                <h2 id="categories-title">
+                  {t("The right care, right at home.", "সঠিক যত্ন, নিজের ঘরেই।")}
+                </h2>
+                <p>
+                  {t(
+                    "Thoughtfully designed services for every member of your family.",
+                    "আপনার পরিবারের প্রতিটি সদস্যের জন্য যত্নের সেবা।",
+                  )}
+                </p>
+              </div>
+              <div className="carousel-arrows">
+                <button
+                  className="icon-button"
+                  aria-label="Previous care categories"
+                  onClick={() => slide(-1)}
+                >
+                  <Icon name="arrow" className="rotate-arrow" />
+                </button>
+                <button
+                  className="icon-button next-arrow"
+                  aria-label="Next care categories"
+                  onClick={() => slide(1)}
+                >
+                  <Icon name="arrow" />
+                </button>
+              </div>
+            </div>
+            <div
+              className="category-carousel"
+              ref={carousel}
+              onMouseEnter={() => {
+                paused.current = true;
+              }}
+              onMouseLeave={() => {
+                paused.current = false;
+              }}
+              onTouchStart={() => {
+                paused.current = true;
+              }}
+              onTouchEnd={() => {
+                paused.current = false;
+              }}
+              onFocusCapture={() => {
+                paused.current = true;
+              }}
+              onBlurCapture={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) paused.current = false;
+              }}
+              aria-label="Care categories"
+            >
+              {categories.map((category) => (
+                <button
+                  className="category-card"
+                  key={category.name}
+                  onClick={() => chooseCategory(category.name)}
+                >
+                  <div className="category-image">
+                    <img src={category.image} alt="" loading="lazy" />
+                    <span className="category-icon">
+                      <Icon name={(category.icon as IconName) || "heart"} size={20} />
+                    </span>
+                  </div>
+                  <div className="category-copy">
+                    <h3>{bn ? category.bn : category.name}</h3>
+                    <span>
+                      {t("View Services", "সেবাগুলো দেখুন")}
+                      <Icon name="arrow" size={16} />
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section id="services" className="services section-space" aria-labelledby="services-title">
+          <div className="container">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">
+                  {t("EXPERT HANDS. CARING HEARTS.", "দক্ষ হাতে। মমতার সাথে।")}
+                </span>
+                <h2 id="services-title">{t("Our Services", "আমাদের সেবা")}</h2>
+                <p>
+                  {t(
+                    "Professional support. Personal attention. Peace of mind.",
+                    "পেশাদার সহায়তা। ব্যক্তিগত যত্ন। মনের প্রশান্তি।",
+                  )}
+                </p>
+              </div>
+              <button
+                className="text-button all-services"
+                onClick={() => {
+                  setFilter("All");
+                  setShowAll(!showAll || filter !== "All");
+                }}
+              >
+                {showAll && filter === "All"
+                  ? t("Show featured services", "নির্বাচিত সেবা দেখুন")
+                  : t("Explore all services", "সব সেবা দেখুন")}
+                <Icon name="arrow" size={18} />
+              </button>
+            </div>
+            {filter !== "All" && (
+              <div className="active-filter">
+                <span>{bn ? categories.find((c) => c.name === filter)?.bn : filter}</span>
+                <button onClick={() => setFilter("All")} aria-label="Clear category filter">
+                  <Icon name="close" size={15} />
+                </button>
+              </div>
+            )}
+            <div className="services-grid">
+              {filteredServices.map((service) => (
+                <article className="service-card" key={service.title}>
+                  <div className="service-image">
+                    <img src={service.image} alt={service.title} loading="lazy" />
+                    {service.tag && (
+                      <span className="service-tag">
+                        <span />
+                        {service.tag === "Most popular"
+                          ? t("Most popular", "সবচেয়ে জনপ্রিয়")
+                          : t("Family favourite", "পরিবারের পছন্দ")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="service-body">
+                    <span className="service-category">
+                      {bn
+                        ? categories.find((c) => c.name === service.category)?.bn
+                        : service.category}
+                    </span>
+                    <h3>{bn ? service.bn : service.title}</h3>
+                    <p>{bn ? service.bnDescription : service.description}</p>
+                    <div className="service-price">
+                      <div>
+                        <small>{t("Starting from", "শুরু মাত্র")}</small>
+                        <strong>
+                          ৳{service.price}
+                          <span> / {t("shift", "শিফট")}</span>
+                        </strong>
+                      </div>
+                      <span className="duration">
+                        <Icon name="clock" size={15} />
+                        {bn ? service.bnDuration : service.duration}
+                      </span>
+                    </div>
+                    <div className="card-actions">
+                      <button
+                        className="button button-outline"
+                        onClick={() => open({ type: "details", service })}
+                      >
+                        {t("View Details", "বিস্তারিত দেখুন")}
+                      </button>
+                      <button
+                        className="button button-primary"
+                        onClick={() => open({ type: "booking", service })}
+                      >
+                        {t("Book Now", "বুক করুন")}
+                        <Icon name="arrow" size={15} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+            <p className="service-note">
+              <Icon name="info" size={14} />
+              {t(
+                "Every family is different. We’ll help you find the care that fits yours.",
+                "প্রতিটি পরিবার আলাদা। আপনার জন্য সঠিক সেবা খুঁজে নিতে আমরা আছি।",
+              )}
+            </p>
+          </div>
+        </section>
+
+        <section id="about" className="company-section" aria-labelledby="company-title">
+          <div className="container company-grid">
+            <div>
+              <span className="eyebrow">
+                {t("A LITTLE CLOSER. A LOT MORE CARE.", "আরও কাছে। আরও বেশি যত্ন।")}
+              </span>
+              <h2 id="company-title">
+                {t("Here for you. Here for your family.", "আপনার পাশে। আপনার পরিবারের পাশে।")}
+              </h2>
+              <div className="company-links">
+                {(
+                  [
+                    {
+                      icon: "pin",
+                      title: t("Office Location", "অফিসের ঠিকানা"),
+                      content: t(
+                        "Dhaka, Bangladesh. The full office address will be added after verification.",
+                        "ঢাকা, বাংলাদেশ। যাচাইয়ের পর সম্পূর্ণ অফিসের ঠিকানা যোগ করা হবে।",
+                      ),
+                    },
+                    {
+                      icon: "info",
+                      title: t("Company Details", "প্রতিষ্ঠানের বিবরণ"),
+                      content: t(
+                        "Apon Bond is a home nursing and caregiving service concept for families in Bangladesh. Our mission is to make professional, compassionate support feel as personal as family.",
+                        "আপন বন্ড বাংলাদেশের পরিবারের জন্য হোম নার্সিং ও কেয়ারগিভিং সেবার একটি ধারণা। আমাদের লক্ষ্য পেশাদার ও আন্তরিক সেবা আপনজনের মতো পৌঁছে দেওয়া।",
+                      ),
+                    },
+                    {
+                      icon: "file",
+                      title: t("Terms & Conditions", "শর্তাবলি"),
+                      content: t(
+                        "Preview terms: service availability, caregiver matching, rates, and shift duration must be confirmed before any booking. Final legal terms will be provided before launch. This website is not an emergency medical service.",
+                        "প্রিভিউ শর্তাবলি: বুকিংয়ের আগে সেবার প্রাপ্যতা, কেয়ারগিভার, মূল্য ও শিফট নিশ্চিত করতে হবে। প্রকাশের আগে চূড়ান্ত আইনি শর্ত যুক্ত করা হবে। এটি জরুরি চিকিৎসাসেবা নয়।",
+                      ),
+                    },
+                    {
+                      icon: "shield",
+                      title: t("Other Information", "অন্যান্য তথ্য"),
+                      content: t(
+                        "Care is tailored to individual needs. For a medical emergency, call Bangladesh’s national emergency number 999 or visit your nearest hospital. Images and prices in this design are illustrative.",
+                        "প্রয়োজন অনুযায়ী সেবা নির্ধারিত হবে। চিকিৎসা জরুরি অবস্থায় ৯৯৯ নম্বরে কল করুন বা নিকটস্থ হাসপাতালে যান। এই ডিজাইনের ছবি ও মূল্য নমুনা হিসেবে ব্যবহৃত।",
+                      ),
+                    },
+                  ] as { icon: IconName; title: string; content: string }[]
+                ).map((item) => (
+                  <button key={item.icon} onClick={() => info(item.title, item.content)}>
+                    <Icon name={item.icon} size={17} />
+                    {item.title}
+                    <Icon name="arrow" size={14} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="company-book">
+              <span className="company-heart">
+                <Icon name="heart" size={32} />
+              </span>
+              <div>
+                <h3>
+                  {t("Better care begins with a conversation.", "একটি কথোপকথনেই ভালো যত্নের শুরু।")}
+                </h3>
+                <p>
+                  {t(
+                    "Let’s find the right support for your loved one.",
+                    "আপনার প্রিয়জনের জন্য সঠিক সেবাটি খুঁজে নিই।",
+                  )}
+                </p>
+              </div>
+              <button className="button button-primary" onClick={() => open({ type: "booking" })}>
+                {t("Book Now", "বুক করুন")}
+                <Icon name="arrow" size={18} />
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer id="contact">
+        <div className="container footer-main">
+          <div className="footer-brand">
+            <Logo />
+            <p>
+              {t("Care that feels like family.", "যে যত্নে পাবেন পরিবারের ভালোবাসা।")}
+              <br />
+              {t("Right where you belong.", "আপনার নিজের ঘরেই।")}
+            </p>
+          </div>
+          <div className="footer-contact">
+            <h3>{t("Find us", "আমাদের ঠিকানা")}</h3>
+            <span>
+              <Icon name="pin" size={17} />
+              {t("Dhaka, Bangladesh", "ঢাকা, বাংলাদেশ")}
+            </span>
+            <small>{t("Full office address coming soon", "সম্পূর্ণ ঠিকানা শীঘ্রই আসছে")}</small>
+          </div>
+          <div className="footer-contact">
+            <h3>{t("Let’s connect", "যোগাযোগ করুন")}</h3>
+            <button
+              onClick={() =>
+                info(
+                  t("Contact Apon Bond", "আপন বন্ডের সাথে যোগাযোগ"),
+                  t(
+                    "Contact details are placeholders in this design. A verified phone number and WhatsApp contact must be added before launch.",
+                    "এই ডিজাইনের যোগাযোগের তথ্য নমুনা। প্রকাশের আগে যাচাইকৃত ফোন ও হোয়াটসঅ্যাপ নম্বর যোগ করতে হবে।",
+                  ),
+                )
+              }
+            >
+              <Icon name="phone" size={16} />
+              +880 1XXX-XXXXXX
+            </button>
+            <button
+              onClick={() =>
+                info(
+                  "WhatsApp",
+                  t(
+                    "The WhatsApp chat link will be enabled when a verified company number is provided.",
+                    "প্রতিষ্ঠানের যাচাইকৃত নম্বর দেওয়া হলে হোয়াটসঅ্যাপ চ্যাট লিঙ্ক চালু হবে।",
+                  ),
+                )
+              }
+            >
+              <Icon name="whatsapp" size={17} />
+              {t("Chat on WhatsApp", "হোয়াটসঅ্যাপে কথা বলুন")}
+              <Icon name="arrow" size={13} />
+            </button>
+          </div>
+          <div className="footer-signoff">
+            <span className="footer-heart">
+              <Icon name="heart" size={21} />
+            </span>
+            <p>
+              {t("With care,", "ভালোবাসায়,")}
+              <br />
+              <strong>{t("always.", "সবসময়।")}</strong>
+            </p>
+          </div>
+        </div>
+        <div className="container footer-bottom">
+          <span>
+            © {new Date().getFullYear()}{" "}
+            {t("Apon Bond. All rights reserved.", "আপন বন্ড। সর্বস্বত্ব সংরক্ষিত।")}
+          </span>
+          <div>
+            <button
+              onClick={() =>
+                info(
+                  t("Privacy Policy", "গোপনীয়তা নীতি"),
+                  t(
+                    "This UI preview does not send or store form submissions. A complete privacy policy describing data use, retention, and your rights must be published before enabling live bookings or accounts.",
+                    "এই UI প্রিভিউ কোনো ফর্মের তথ্য পাঠায় বা সংরক্ষণ করে না। সরাসরি বুকিং বা অ্যাকাউন্ট চালুর আগে তথ্য ব্যবহার, সংরক্ষণ ও অধিকার সম্পর্কিত সম্পূর্ণ নীতি প্রকাশ করা হবে।",
+                  ),
+                )
+              }
+            >
+              {t("Privacy Policy", "গোপনীয়তা নীতি")}
+            </button>
+            <span className="footer-dot">·</span>
+            <button
+              onClick={() =>
+                info(
+                  t("Terms & Conditions", "শর্তাবলি"),
+                  t(
+                    "This is a design preview, not a live care-booking service. Prices are illustrative. Final service terms and cancellation policies must be confirmed before launch.",
+                    "এটি ডিজাইন প্রিভিউ, সরাসরি বুকিং সেবা নয়। মূল্য নমুনা হিসেবে দেখানো হয়েছে। প্রকাশের আগে চূড়ান্ত সেবার শর্ত ও বাতিল নীতি নিশ্চিত করতে হবে।",
+                  ),
+                )
+              }
+            >
+              {t("Terms & Conditions", "শর্তাবলি")}
+            </button>
+            <span className="made-in">
+              {t("Made with care in Bangladesh", "বাংলাদেশে মমতায় তৈরি")}
+            </span>
+          </div>
+        </div>
+      </footer>
+
+      {modal && (
+        <Modal
+          title={
+            modal.type === "booking"
+              ? t("Let’s find your care.", "আপনার সঠিক সেবা খুঁজে নিই।")
+              : modal.type === "details"
+                ? bn
+                  ? modal.service.bn
+                  : modal.service.title
+                : modal.type === "account"
+                  ? modal.mode === "signin"
+                    ? t("Welcome back.", "আবার স্বাগতম।")
+                    : modal.nurse
+                      ? t("Become a Nurse", "নার্স হিসেবে যোগ দিন")
+                      : t("Join the Apon Bond family.", "আপন বন্ড পরিবারে যোগ দিন।")
+                  : modal.title
+          }
+          onClose={() => setModal(null)}
+        >
+          {modal.type === "info" && (
+            <>
+              <p className="modal-description">{modal.content}</p>
+              <button className="button button-primary modal-full" onClick={() => setModal(null)}>
+                {t("Got it", "বুঝেছি")}
+                <Icon name="check" size={17} />
+              </button>
+            </>
+          )}
+          {modal.type === "details" && (
+            <>
+              <img className="detail-image" src={modal.service.image} alt={modal.service.title} />
+              <p className="modal-description">
+                {bn ? modal.service.bnDescription : modal.service.description}
+              </p>
+              <h3>{t("Care includes", "সেবার অন্তর্ভুক্ত")}</h3>
+              <ul className="included-list">
+                {modal.service.includes.map((item) => (
+                  <li key={item}>
+                    <Icon name="check" size={17} />
+                    {item}
+                  </li>
+                ))}
+              </ul>
+              <div className="detail-price">
+                <strong>৳{modal.service.price}</strong>
+                <span>{bn ? modal.service.bnDuration : modal.service.duration}</span>
+              </div>
+              <p className="preview-note">
+                {t(
+                  "Indicative price. Final care plan and cost are confirmed before booking.",
+                  "নমুনা মূল্য। বুকিংয়ের আগে সেবার পরিকল্পনা ও চূড়ান্ত মূল্য নিশ্চিত করতে হবে।",
+                )}
+              </p>
+              <button
+                className="button button-primary modal-full"
+                onClick={() => open({ type: "booking", service: modal.service })}
+              >
+                {t("Book this service", "এই সেবাটি বুক করুন")}
+                <Icon name="arrow" size={17} />
+              </button>
+            </>
+          )}
+          {(modal.type === "booking" || modal.type === "account") &&
+            (submitted ? (
+              <div className="preview-success" role="status">
+                <span className="success-icon">
+                  <Icon name="check" size={27} />
+                </span>
+                <h3>
+                  {modal.type === "booking"
+                    ? t("Care Request Confirmed", "সেবার অনুরোধ নিশ্চিত হয়েছে")
+                    : modal.mode === "signin"
+                      ? t("Signed In Successfully", "সফলভাবে লগইন হয়েছে")
+                      : t("Account Created Successfully", "অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে")}
+                </h3>
+                <p>
+                  {modal.type === "booking"
+                    ? t(
+                        "Your request has been received and scheduled in our care coordination system.",
+                        "আপনার অনুরোধটি গৃহীত হয়েছে এবং আমাদের সমন্বয় ব্যবস্থায় নিবন্ধিত হয়েছে।",
+                      )
+                    : modal.mode === "signin"
+                      ? t(
+                          `Welcome back, ${currentUser?.fullName || "User"}.`,
+                          `আবারও স্বাগতম, ${currentUser?.fullName || "ব্যবহারকারী"}।`,
+                        )
+                      : t(
+                          `Welcome to Apon Bond, ${currentUser?.fullName || "User"}. Your ${modal.nurse ? "Nurse" : "Patient"} account is ready.`,
+                          `আপন বন্ডে স্বাগতম, ${currentUser?.fullName || "ব্যবহারকারী"}। আপনার ${modal.nurse ? "নার্স" : "রোগী"} অ্যাকাউন্ট প্রস্তুত।`,
+                        )}
+                </p>
+
+                {modal.type === "booking" && confirmedBooking && (
+                  <div
+                    style={{
+                      background: "var(--tint-strong)",
+                      border: "1px dashed var(--accent)",
+                      borderRadius: "10px",
+                      padding: "16px 20px",
+                      margin: "16px 0",
+                      textAlign: "center",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "10px",
+                        color: "var(--muted)",
+                        textTransform: "uppercase",
+                        letterSpacing: "1.2px",
+                        marginBottom: "6px",
+                      }}
+                    >
+                      {t("Booking Reference Code", "বুকিং রেফারেন্স কোড")}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "22px",
+                        fontWeight: "750",
+                        color: "var(--accent)",
+                        letterSpacing: "2px",
+                      }}
+                    >
+                      {confirmedBooking.referenceCode}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "11px",
+                        color: "var(--muted)",
+                        marginTop: "8px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "2px",
+                      }}
+                    >
+                      <span>
+                        <strong>{t("Patient:", "রোগী:")}</strong> {confirmedBooking.patientName} (
+                        {confirmedBooking.patientPhone})
+                      </span>
+                      <span>
+                        <strong>{t("Service:", "সেবা:")}</strong> {confirmedBooking.serviceTitle}
+                      </span>
+                      <span>
+                        <strong>{t("Area & Date:", "এলাকা ও তারিখ:")}</strong>{" "}
+                        {confirmedBooking.area} · {confirmedBooking.preferredDate}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="preview-note" style={{ textAlign: "left", margin: "16px 0" }}>
+                  <Icon name="info" size={15} />
+                  <span>
+                    {t(
+                      "Demonstration Notice: Stored in temporary in-memory store. Data will reset on server restart.",
+                      "প্রদর্শন বিজ্ঞপ্তি: তথ্য সাময়িক মেমরি স্টোরে সংরক্ষিত। সার্ভার রিস্টার্ট দিলে রিসেট হবে।",
+                    )}
+                  </span>
+                </div>
+
+                <button className="button button-primary modal-full" onClick={() => setModal(null)}>
+                  {t("Done", "সম্পন্ন")}
+                  <Icon name="check" size={16} />
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  if (modal.type === "booking") {
+                    handleBookingSubmit(e);
+                  } else if (modal.type === "account") {
+                    handleAuthSubmit(e, modal.mode, modal.nurse);
+                  }
+                }}
+              >
+                <p className="modal-description">
+                  {modal.type === "booking"
+                    ? t(
+                        "Tell us a little about the support your family needs.",
+                        "আপনার পরিবারের প্রয়োজনীয় সেবা সম্পর্কে একটু জানান।",
+                      )
+                    : modal.nurse
+                      ? t(
+                          "Bring your skills and compassion to families who need you.",
+                          "আপনার দক্ষতা ও মমতা পৌঁছে দিন প্রয়োজনের পরিবারে।",
+                        )
+                      : t(
+                          "A little closer to the care your family deserves.",
+                          "আপনার পরিবারের প্রাপ্য যত্নের আরও কাছে।",
+                        )}
+                </p>
+
+                {(bookingError || authError) && (
+                  <div
+                    style={{
+                      background: "rgba(239, 68, 68, 0.08)",
+                      border: "1px solid rgba(239, 68, 68, 0.3)",
+                      color: "#ef4444",
+                      borderRadius: "7px",
+                      padding: "10px 14px",
+                      fontSize: "12px",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginBottom: "15px",
+                    }}
+                  >
+                    <Icon name="info" size={16} />
+                    <span>{bookingError || authError}</span>
+                  </div>
+                )}
+
+                {(modal.type === "booking" || modal.mode === "signup") && (
+                  <label>
+                    {t("Full name", "পূর্ণ নাম")}
+                    <input
+                      name="name"
+                      autoComplete="name"
+                      placeholder={t("Your full name", "আপনার পূর্ণ নাম")}
+                      required
+                    />
+                  </label>
+                )}
+                <label>
+                  {t("Phone number", "ফোন নম্বর")}
+                  <input
+                    name="phone"
+                    type="tel"
+                    autoComplete="tel"
+                    placeholder="01XXXXXXXXX"
+                    pattern="(?:\\+?880|0)1[3-9][0-9]{8}"
+                    title="Enter a valid Bangladesh mobile number, such as 01712345678"
+                    required
+                  />
+                </label>
+                {modal.type === "booking" ? (
+                  <>
+                    <label>
+                      {t("Service needed", "প্রয়োজনীয় সেবা")}
+                      <select name="service" defaultValue={modal.service?.title ?? ""} required>
+                        <option value="" disabled>
+                          {t("Choose a service", "একটি সেবা বেছে নিন")}
+                        </option>
+                        {services.map((s) => (
+                          <option key={s.title} value={s.title}>
+                            {bn ? s.bn : s.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="form-row">
+                      <label>
+                        {t("Preferred date", "পছন্দের তারিখ")}
+                        <input
+                          name="date"
+                          type="date"
+                          min={new Date().toLocaleDateString("en-CA")}
+                          required
+                        />
+                      </label>
+                      <label>
+                        {t("Your area", "আপনার এলাকা")}
+                        <input
+                          name="area"
+                          placeholder={t("e.g. Dhanmondi", "যেমন: ধানমন্ডি")}
+                          required
+                        />
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <label>
+                    {t("Password", "পাসওয়ার্ড")}
+                    <input
+                      name="password"
+                      type="password"
+                      autoComplete={modal.mode === "signin" ? "current-password" : "new-password"}
+                      minLength={8}
+                      placeholder={t("At least 8 characters", "কমপক্ষে ৮ অক্ষর")}
+                      required
+                    />
+                  </label>
+                )}
+
+                <button
+                  className="button button-primary modal-full"
+                  type="submit"
+                  disabled={bookingLoading || authLoading}
+                >
+                  {modal.type === "booking"
+                    ? bookingLoading
+                      ? t("Confirming Request...", "অনুরোধ নিশ্চিত করা হচ্ছে...")
+                      : t("Confirm Care Request", "সেবার অনুরোধ নিশ্চিত করুন")
+                    : modal.mode === "signin"
+                      ? authLoading
+                        ? t("Signing In...", "সাইন ইন হচ্ছে...")
+                        : t("Sign In", "সাইন ইন করুন")
+                      : authLoading
+                        ? t("Creating Account...", "অ্যাকাউন্ট তৈরি হচ্ছে...")
+                        : modal.nurse
+                          ? t("Register as Nurse", "নার্স হিসেবে নিবন্ধন করুন")
+                          : t("Create Patient Account", "অ্যাকাউন্ট তৈরি করুন")}
+                  <Icon name="arrow" size={17} />
+                </button>
+
+                {modal.type === "account" && (
+                  <p className="account-switch">
+                    {modal.mode === "signin"
+                      ? t("New to Apon Bond?", "আপন বন্ডে নতুন?")
+                      : t("Already have an account?", "আগেই অ্যাকাউন্ট আছে?")}{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthError(null);
+                        open({ ...modal, mode: modal.mode === "signin" ? "signup" : "signin" });
+                      }}
+                    >
+                      {modal.mode === "signin" ? t("Sign Up", "সাইন আপ") : t("Sign In", "সাইন ইন")}
+                    </button>
+                  </p>
+                )}
+              </form>
+            ))}
+        </Modal>
+      )}
+    </>
+  );
+}

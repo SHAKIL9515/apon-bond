@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: apon-bond-api
+    env: node
+    plan: free
+    buildCommand: npm install && npm run server:build
+    startCommand: npm run server:start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5000
+      - key: CORS_ORIGIN
+        value: https://apon-bond.vercel.app
+      - key: JWT_SECRET
+        generateValue: true
