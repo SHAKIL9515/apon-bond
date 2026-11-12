@@ -1,4 +1,4 @@
-import { bookingRepository, serviceRepository } from "../repositories/inMemory.repository.js";
+import { bookingRepository, serviceRepository } from "../repositories/index.js";
 import type { Booking } from "../repositories/types.js";
 
 export interface CreateBookingDTO {

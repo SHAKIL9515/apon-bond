@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { contactRepository } from "../repositories/inMemory.repository.js";
+import { contactRepository } from "../repositories/index.js";
 
 export class ContactController {
   async submit(req: Request, res: Response, next: NextFunction): Promise<void> {

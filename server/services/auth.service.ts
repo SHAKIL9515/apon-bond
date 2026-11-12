@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
-import { userRepository } from "../repositories/inMemory.repository.js";
+import { userRepository } from "../repositories/index.js";
 import type { Role, User } from "../repositories/types.js";
 
 export interface RegisterDTO {

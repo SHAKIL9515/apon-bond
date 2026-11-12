@@ -156,3 +156,8 @@ export const serviceRepository = new InMemoryServiceRepository();
 export const bookingRepository = new InMemoryBookingRepository();
 export const userRepository = new InMemoryUserRepository();
 export const contactRepository = new InMemoryContactRepository();
+
+export const inMemoryServiceRepository = serviceRepository;
+export const inMemoryBookingRepository = bookingRepository;
+export const inMemoryUserRepository = userRepository;
+export const inMemoryContactRepository = contactRepository;

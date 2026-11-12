@@ -12,6 +12,7 @@ This guide documents the deployment configuration, environment variables, and pr
 | `NODE_ENV` | Runtime environment | `development` | `production` |
 | `CORS_ORIGIN` | Comma-separated list of allowed frontend domains | `http://localhost:5173,http://localhost:8443` | `https://apon-bond.vercel.app` |
 | `JWT_SECRET` | Secret key for JWT signing | `apon-bond-local-dev-secret-key-2026` | *(generate a 32+ char random string)* |
+| `DATABASE_URL` | *(Optional, backend)* PostgreSQL connection string | *(empty / In-Memory fallback)* | `postgres://user:pass@host/db` (Render Internal URL) |
 | `VITE_API_URL` | *(Optional, frontend)* Target URL for backend API | *(empty / uses Vite proxy)* | `https://apon-bond.onrender.com` |
 
 ---

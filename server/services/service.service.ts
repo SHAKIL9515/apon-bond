@@ -1,6 +1,6 @@
 import type { CategoryData } from "../data/categories.data.js";
 import type { ServiceData } from "../data/services.data.js";
-import { serviceRepository } from "../repositories/inMemory.repository.js";
+import { serviceRepository } from "../repositories/index.js";
 
 export class ServiceService {
   async getCategories(): Promise<CategoryData[]> {

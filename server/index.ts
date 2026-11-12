@@ -1,6 +1,8 @@
 import cors, { type CorsOptions } from "cors";
 import express from "express";
 import { env } from "./config/env.js";
+import { isDatabaseConfigured, isDatabaseConnected, testConnection } from "./db/client.js";
+import { initializeDatabase } from "./db/schema.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { authRoutes } from "./routes/auth.routes.js";
 import { bookingRoutes } from "./routes/booking.routes.js";
@@ -34,14 +36,21 @@ const corsOptions: CorsOptions = {
 app.use(cors(corsOptions));
 app.use(express.json());
 
-// System Health & In-Memory Storage Status
+// System Health & Storage Status
 app.get("/api/health", (_req, res) => {
+  const dbActive = isDatabaseConfigured() && isDatabaseConnected();
   res.status(200).json({
     status: "ok",
     service: "Apon Bond Healthcare API",
-    storage: "temporary_in_memory",
-    notice:
-      "All bookings, registrations, and inquiries are stored in temporary in-memory store. Data will reset on server restart.",
+    storage: dbActive ? "postgresql" : "temporary_in_memory",
+    database: isDatabaseConfigured()
+      ? dbActive
+        ? "connected"
+        : "configured_initializing"
+      : "not_configured",
+    notice: dbActive
+      ? "Persistent storage enabled via PostgreSQL."
+      : "All bookings, registrations, and inquiries are stored in temporary in-memory store. Data will reset on server restart.",
     timestamp: new Date().toISOString(),
   });
 });
@@ -55,15 +64,35 @@ app.use("/api/contact", contactRoutes);
 // Centralized error handler
 app.use(errorHandler);
 
+// Attempt database initialization if configured
+if (isDatabaseConfigured()) {
+  testConnection()
+    .then((connected) => {
+      if (connected) {
+        initializeDatabase().catch((err) => {
+          console.error("PostgreSQL schema initialization error:", err.message);
+        });
+      } else {
+        console.warn("PostgreSQL connection failed. Using in-memory fallback.");
+      }
+    })
+    .catch((err) => {
+      console.error("Database connection probe error:", err.message);
+    });
+}
+
 // Start server
 const server = app.listen(env.PORT, env.HOST, () => {
+  const mode = isDatabaseConfigured()
+    ? "PostgreSQL (Persistent Storage)"
+    : "In-Memory (Demo Mode - No database attached)";
+
   console.log(`
 =====================================================
   Apon Bond Healthcare API running on port ${env.PORT}
   Host: ${env.HOST}
   Environment: ${env.NODE_ENV}
-  Storage Mode: In-Memory (No database attached)
-  Notice: User accounts & bookings reset on restart
+  Storage Mode: ${mode}
 =====================================================
   `);
 });
