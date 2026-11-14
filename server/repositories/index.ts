@@ -2,23 +2,27 @@ import { isDatabaseConfigured } from "../db/client.js";
 import {
   inMemoryActivityLogRepository,
   inMemoryBookingRepository,
+  inMemoryCareRecipientRepository,
   inMemoryContactRepository,
   inMemoryNurseProfileRepository,
   inMemoryPermissionRepository,
+  inMemoryServiceRepository,
   inMemoryUserRepository,
-  serviceRepository,
 } from "./inMemory.repository.js";
 import {
   postgresActivityLogRepository,
   postgresBookingRepository,
+  postgresCareRecipientRepository,
   postgresContactRepository,
   postgresNurseProfileRepository,
   postgresPermissionRepository,
+  postgresServiceRepository,
   postgresUserRepository,
 } from "./postgres.repository.js";
 import type {
   IActivityLogRepository,
   IBookingRepository,
+  ICareRecipientRepository,
   IContactRepository,
   INurseProfileRepository,
   IPermissionRepository,
@@ -48,6 +52,10 @@ export const userRepository: IUserRepository = {
     isDatabaseConfigured()
       ? postgresUserRepository.findById(id)
       : inMemoryUserRepository.findById(id),
+  findByUniqueId: (uniqueId) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.findByUniqueId(uniqueId)
+      : inMemoryUserRepository.findByUniqueId(uniqueId),
   updateStatus: (id, isActive) =>
     isDatabaseConfigured()
       ? postgresUserRepository.updateStatus(id, isActive)
@@ -56,6 +64,14 @@ export const userRepository: IUserRepository = {
     isDatabaseConfigured()
       ? postgresUserRepository.update(id, data)
       : inMemoryUserRepository.update(id, data),
+  updateClientProfile: (id, data) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.updateClientProfile(id, data)
+      : inMemoryUserRepository.updateClientProfile(id, data),
+  updateProfilePicture: (id, profilePictureUrl) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.updateProfilePicture(id, profilePictureUrl)
+      : inMemoryUserRepository.updateProfilePicture(id, profilePictureUrl),
   listByRole: (role) =>
     isDatabaseConfigured()
       ? postgresUserRepository.listByRole(role)
@@ -86,6 +102,10 @@ export const bookingRepository: IBookingRepository = {
     isDatabaseConfigured()
       ? postgresBookingRepository.create(data)
       : inMemoryBookingRepository.create(data),
+  createWithServiceLock: (data) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.createWithServiceLock(data)
+      : inMemoryBookingRepository.createWithServiceLock(data),
   findByReference: (ref) =>
     isDatabaseConfigured()
       ? postgresBookingRepository.findByReference(ref)
@@ -141,6 +161,10 @@ export const bookingRepository: IBookingRepository = {
     isDatabaseConfigured()
       ? postgresBookingRepository.updateCareRecord(id, data)
       : inMemoryBookingRepository.updateCareRecord(id, data),
+  linkGuestBookingToClient: (data) =>
+    isDatabaseConfigured()
+      ? postgresBookingRepository.linkGuestBookingToClient(data)
+      : inMemoryBookingRepository.linkGuestBookingToClient(data),
 };
 
 export const contactRepository: IContactRepository = {
@@ -208,5 +232,147 @@ export const nurseProfileRepository: INurseProfileRepository = {
       : inMemoryNurseProfileRepository.deleteDocument(id),
 };
 
-export { serviceRepository };
+export const careRecipientRepository: ICareRecipientRepository = {
+  create: (data) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.create(data)
+      : inMemoryCareRecipientRepository.create(data),
+  findById: (id) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.findById(id)
+      : inMemoryCareRecipientRepository.findById(id),
+  findByIdAndClientId: (id, clientId) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.findByIdAndClientId(id, clientId)
+      : inMemoryCareRecipientRepository.findByIdAndClientId(id, clientId),
+  findByClientId: (clientId) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.findByClientId(clientId)
+      : inMemoryCareRecipientRepository.findByClientId(clientId),
+  findActiveByClientId: (clientId) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.findActiveByClientId(clientId)
+      : inMemoryCareRecipientRepository.findActiveByClientId(clientId),
+  update: (id, clientId, data) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.update(id, clientId, data)
+      : inMemoryCareRecipientRepository.update(id, clientId, data),
+  softDelete: (id, clientId) =>
+    isDatabaseConfigured()
+      ? postgresCareRecipientRepository.softDelete(id, clientId)
+      : inMemoryCareRecipientRepository.softDelete(id, clientId),
+};
+
+export const serviceRepository: IServiceRepository = {
+  // Category operations
+  getAllCategories: () =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getAllCategories()
+      : inMemoryServiceRepository.getAllCategories(),
+  getActiveCategories: () =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getActiveCategories()
+      : inMemoryServiceRepository.getActiveCategories(),
+  findCategoryById: (id) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.findCategoryById(id)
+      : inMemoryServiceRepository.findCategoryById(id),
+  findCategoryByName: (name) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.findCategoryByName(name)
+      : inMemoryServiceRepository.findCategoryByName(name),
+  createCategory: (data) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.createCategory(data)
+      : inMemoryServiceRepository.createCategory(data),
+  updateCategory: (id, data) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.updateCategory(id, data)
+      : inMemoryServiceRepository.updateCategory(id, data),
+  activateCategory: (id, isActive) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.activateCategory(id, isActive)
+      : inMemoryServiceRepository.activateCategory(id, isActive),
+
+  // Service operations
+  getAllServices: () =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getAllServices()
+      : inMemoryServiceRepository.getAllServices(),
+  getActiveServices: () =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getActiveServices()
+      : inMemoryServiceRepository.getActiveServices(),
+  getServicesByCategory: (categoryId) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getServicesByCategory(categoryId)
+      : inMemoryServiceRepository.getServicesByCategory(categoryId),
+  findServiceById: (id) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.findServiceById(id)
+      : inMemoryServiceRepository.findServiceById(id),
+  findActiveServiceById: (id) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.findActiveServiceById(id)
+      : inMemoryServiceRepository.findActiveServiceById(id),
+  findServiceByTitle: (title) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.findServiceByTitle(title)
+      : inMemoryServiceRepository.findServiceByTitle(title),
+  createService: (data) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.createService(data)
+      : inMemoryServiceRepository.createService(data),
+  updateService: (id, data) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.updateService(id, data)
+      : inMemoryServiceRepository.updateService(id, data),
+  activateService: (id, isActive) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.activateService(id, isActive)
+      : inMemoryServiceRepository.activateService(id, isActive),
+
+  createCategoryWithAudit: (data, audit) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.createCategoryWithAudit(data, audit)
+      : inMemoryServiceRepository.createCategoryWithAudit(data, audit),
+  updateCategoryWithAudit: (id, data, audit) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.updateCategoryWithAudit(id, data, audit)
+      : inMemoryServiceRepository.updateCategoryWithAudit(id, data, audit),
+  createServiceWithAudit: (data, audit) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.createServiceWithAudit(data, audit)
+      : inMemoryServiceRepository.createServiceWithAudit(data, audit),
+  updateServiceWithAudit: (id, data, audit) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.updateServiceWithAudit(id, data, audit)
+      : inMemoryServiceRepository.updateServiceWithAudit(id, data, audit),
+
+  // Legacy compatibility methods
+  getCategories: () =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getCategories()
+      : inMemoryServiceRepository.getCategories(),
+  getServices: (categoryFilter) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getServices(categoryFilter)
+      : inMemoryServiceRepository.getServices(categoryFilter),
+  getServiceById: (id) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getServiceById(id)
+      : inMemoryServiceRepository.getServiceById(id),
+  getServiceByTitle: (title) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.getServiceByTitle(title)
+      : inMemoryServiceRepository.getServiceByTitle(title),
+
+  // Image storage reference validation
+  isImageUrlReferenced: (imageUrl, excludeType, excludeId) =>
+    isDatabaseConfigured()
+      ? postgresServiceRepository.isImageUrlReferenced(imageUrl, excludeType, excludeId)
+      : inMemoryServiceRepository.isImageUrlReferenced(imageUrl, excludeType, excludeId),
+};
+
+export { inMemoryServiceRepository, postgresServiceRepository };
 export * from "./types.js";

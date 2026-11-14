@@ -24,6 +24,7 @@ export function isValidPermission(permission: any): permission is Permission {
 
 export interface User {
   id: string;
+  uniqueId: string;
   fullName: string;
   phone: string;
   email?: string;
@@ -31,6 +32,10 @@ export interface User {
   role: Role;
   isActive: boolean;
   createdAt: Date;
+  address?: string | null;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
+  profilePictureUrl?: string | null;
 }
 
 export interface UserPermission {
@@ -44,6 +49,7 @@ export interface UserPermission {
 export interface Booking {
   id: string;
   userId?: string | null;
+  careRecipientId?: string | null;
   referenceCode: string;
   patientName: string;
   patientPhone: string;
@@ -51,6 +57,9 @@ export interface Booking {
   preferredDate: string;
   area: string;
   status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";
+  serviceId?: string | null;
+  servicePrice?: number | null;
+  pricingUnit?: string | null;
   assignedNurseId?: string | null;
   assignedNurseName?: string | null;
   assignedEmployeeId?: string | null;
@@ -80,11 +89,132 @@ export interface ContactMessage {
   createdAt: Date;
 }
 
+export interface ServiceCategory {
+  id: string;
+  name: string;
+  bnName: string;
+  description?: string | null;
+  icon?: string | null;
+  imageUrl?: string | null;
+  displayOrder: number;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateCategoryDTO {
+  name: string;
+  bnName: string;
+  description?: string | null;
+  icon?: string | null;
+  imageUrl?: string | null;
+  displayOrder?: number;
+  isActive?: boolean;
+}
+
+export interface UpdateCategoryDTO {
+  name?: string;
+  bnName?: string;
+  description?: string | null;
+  icon?: string | null;
+  imageUrl?: string | null;
+  displayOrder?: number;
+  isActive?: boolean;
+}
+
+export interface Service {
+  id: string;
+  categoryId: string;
+  title: string;
+  bnTitle: string;
+  description: string;
+  bnDescription: string;
+  price: number;
+  pricingUnit: string;
+  bnPricingUnit: string;
+  duration: string;
+  bnDuration: string;
+  tag?: string | null;
+  includes: string[];
+  imageUrl?: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateServiceDTO {
+  categoryId: string;
+  title: string;
+  bnTitle: string;
+  description: string;
+  bnDescription: string;
+  price: number;
+  pricingUnit: string;
+  bnPricingUnit: string;
+  duration: string;
+  bnDuration: string;
+  tag?: string | null;
+  includes?: string[];
+  imageUrl?: string | null;
+  isActive?: boolean;
+}
+
+export interface UpdateServiceDTO {
+  categoryId?: string;
+  title?: string;
+  bnTitle?: string;
+  description?: string;
+  bnDescription?: string;
+  price?: number;
+  pricingUnit?: string;
+  bnPricingUnit?: string;
+  duration?: string;
+  bnDuration?: string;
+  tag?: string | null;
+  includes?: string[];
+  imageUrl?: string | null;
+  isActive?: boolean;
+}
+
 export interface IServiceRepository {
+  // Category operations
+  getAllCategories(): Promise<ServiceCategory[]>;
+  getActiveCategories(): Promise<ServiceCategory[]>;
+  findCategoryById(id: string): Promise<ServiceCategory | null>;
+  findCategoryByName(name: string): Promise<ServiceCategory | null>;
+  createCategory(data: CreateCategoryDTO): Promise<ServiceCategory>;
+  updateCategory(id: string, data: UpdateCategoryDTO): Promise<ServiceCategory | null>;
+  activateCategory(id: string, isActive: boolean): Promise<ServiceCategory | null>;
+
+  // Service operations
+  getAllServices(): Promise<Service[]>;
+  getActiveServices(): Promise<Service[]>;
+  getServicesByCategory(categoryId: string): Promise<Service[]>;
+  findServiceById(id: string): Promise<Service | null>;
+  findActiveServiceById(id: string): Promise<Service | null>;
+  findServiceByTitle(title: string): Promise<Service | null>;
+  createService(data: CreateServiceDTO): Promise<Service>;
+  updateService(id: string, data: UpdateServiceDTO): Promise<Service | null>;
+  activateService(id: string, isActive: boolean): Promise<Service | null>;
+
+  // Atomic audit-logged operations (executed in a single database transaction)
+  createCategoryWithAudit(data: CreateCategoryDTO, audit: Omit<ActivityLog, "id" | "createdAt"> | Array<Omit<ActivityLog, "id" | "createdAt">>): Promise<ServiceCategory>;
+  updateCategoryWithAudit(id: string, data: UpdateCategoryDTO, audit: Omit<ActivityLog, "id" | "createdAt"> | Array<Omit<ActivityLog, "id" | "createdAt">>): Promise<ServiceCategory | null>;
+  createServiceWithAudit(data: CreateServiceDTO, audit: Omit<ActivityLog, "id" | "createdAt"> | Array<Omit<ActivityLog, "id" | "createdAt">>): Promise<Service>;
+  updateServiceWithAudit(id: string, data: UpdateServiceDTO, audit: Omit<ActivityLog, "id" | "createdAt"> | Array<Omit<ActivityLog, "id" | "createdAt">>): Promise<Service | null>;
+
+  // Backward compatibility methods
   getCategories(): Promise<CategoryData[]>;
   getServices(categoryFilter?: string): Promise<ServiceData[]>;
   getServiceById(id: string): Promise<ServiceData | null>;
   getServiceByTitle(title: string): Promise<ServiceData | null>;
+
+  // Image storage reference validation
+  isImageUrlReferenced(
+    imageUrl: string,
+    excludeType?: "service" | "category",
+    excludeId?: string,
+  ): Promise<boolean>;
 }
 
 export interface UpdateCareRecordDTO {
@@ -97,8 +227,21 @@ export interface UpdateCareRecordDTO {
   updatedBy?: string | null;
 }
 
+export interface CreateBookingWithServiceLockDTO {
+  userId?: string | null;
+  careRecipientId?: string | null;
+  referenceCode: string;
+  patientName: string;
+  patientPhone: string;
+  serviceTitle: string;
+  serviceId?: string | null;
+  preferredDate: string;
+  area: string;
+}
+
 export interface IBookingRepository {
   create(data: Omit<Booking, "id" | "createdAt" | "status">): Promise<Booking>;
+  createWithServiceLock(data: CreateBookingWithServiceLockDTO): Promise<Booking>;
   findByReference(referenceCode: string): Promise<Booking | null>;
   findById(id: string): Promise<Booking | null>;
   listByUserId(userId: string): Promise<Booking[]>;
@@ -115,17 +258,126 @@ export interface IBookingRepository {
     updatedBy?: string | null,
   ): Promise<Booking | null>;
   updateCareRecord(id: string, data: UpdateCareRecordDTO): Promise<Booking | null>;
+  linkGuestBookingToClient(data: LinkGuestBookingDTO): Promise<LinkGuestBookingResult>;
+}
+
+export type ApprovedVerificationMethod =
+  | "PHONE_CALL_INBOUND"
+  | "SMS_OTP_CONFIRMED"
+  | "IN_PERSON_GOVT_ID";
+
+export interface LinkGuestBookingDTO {
+  bookingId: string;
+  clientId: string;
+  careRecipientId?: string | null;
+  newCareRecipient?: CreateCareRecipientDTO | null;
+  referenceCodeVerified: boolean;
+  verificationMethod: ApprovedVerificationMethod | string;
+  reason: string;
+  actor: {
+    id: string;
+    fullName: string;
+    role?: string;
+    permissions?: string[];
+  };
+}
+
+export interface LinkGuestBookingResult {
+  booking: Booking;
+  careRecipient: CareRecipient;
+  activityLog: ActivityLog;
+}
+
+export interface UpdateClientProfileDTO {
+  address?: string | null;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
+  profilePictureUrl?: string | null;
 }
 
 export interface IUserRepository {
-  create(data: Omit<User, "id" | "createdAt" | "isActive"> & { isActive?: boolean }): Promise<User>;
+  create(data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId"> & { isActive?: boolean; uniqueId?: string }): Promise<User>;
   findByPhone(phone: string): Promise<User | null>;
   findByEmail(email: string): Promise<User | null>;
   findByIdentifier(identifier: string): Promise<User | null>;
   findById(id: string): Promise<User | null>;
+  findByUniqueId(uniqueId: string): Promise<User | null>;
   updateStatus(id: string, isActive: boolean): Promise<User | null>;
-  update(id: string, data: Partial<Pick<User, "fullName" | "phone" | "email">>): Promise<User | null>;
+  update(id: string, data: Partial<Pick<User, "fullName" | "phone" | "email" | "address" | "emergencyContactName" | "emergencyContactPhone">>): Promise<User | null>;
+  updateClientProfile(id: string, data: UpdateClientProfileDTO): Promise<User | null>;
+  updateProfilePicture(id: string, profilePictureUrl: string | null): Promise<User | null>;
   listByRole(role: Role): Promise<User[]>;
+}
+
+export const APPROVED_CARE_RELATIONSHIPS = [
+  "SELF",
+  "FATHER",
+  "MOTHER",
+  "SPOUSE",
+  "CHILD",
+  "GRANDPARENT",
+  "OTHER",
+] as const;
+
+export type CareRelationship = (typeof APPROVED_CARE_RELATIONSHIPS)[number];
+
+export type RecipientGender = "MALE" | "FEMALE" | "OTHER";
+
+export interface CareRecipient {
+  id: string;
+  clientId: string;
+  fullName: string;
+  relationship: CareRelationship;
+  gender: RecipientGender | string;
+  dateOfBirth?: string | null;
+  approximateAge?: number | null;
+  primaryPhone?: string | null;
+  address: string;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
+  specialInstructions?: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateCareRecipientDTO {
+  clientId: string;
+  fullName: string;
+  relationship: CareRelationship;
+  gender: RecipientGender | string;
+  dateOfBirth?: string | null;
+  approximateAge?: number | null;
+  primaryPhone?: string | null;
+  address: string;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
+  specialInstructions?: string | null;
+  isActive?: boolean;
+}
+
+export interface UpdateCareRecipientDTO {
+  fullName?: string;
+  relationship?: CareRelationship;
+  gender?: RecipientGender | string;
+  dateOfBirth?: string | null;
+  approximateAge?: number | null;
+  primaryPhone?: string | null;
+  address?: string;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
+  specialInstructions?: string | null;
+  isActive?: boolean;
+}
+
+export interface ICareRecipientRepository {
+  create(data: CreateCareRecipientDTO): Promise<CareRecipient>;
+  findById(id: string): Promise<CareRecipient | null>;
+  findByIdAndClientId(id: string, clientId: string): Promise<CareRecipient | null>;
+  findByClientId(clientId: string): Promise<CareRecipient[]>;
+  findActiveByClientId(clientId: string): Promise<CareRecipient[]>;
+  update(id: string, clientId: string, data: UpdateCareRecipientDTO): Promise<CareRecipient | null>;
+  softDelete(id: string, clientId: string): Promise<boolean>;
 }
 
 export interface IPermissionRepository {
@@ -145,7 +397,7 @@ export interface IContactRepository {
   listAll(): Promise<ContactMessage[]>;
 }
 
-export type NurseApplicationStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type NurseApplicationStatus = "NOT_SUBMITTED" | "PENDING" | "APPROVED" | "REJECTED";
 
 export type NurseDocumentCategory =
   | "PROFILE_PHOTO"
@@ -276,6 +528,7 @@ export interface NurseProfile {
   declarationConfirmed?: boolean;
   declarationDate?: Date;
   submissionStep?: number;
+  uniqueId?: string;
   educations?: NurseEducation[];
   experiences?: NurseExperience[];
   documents?: NurseDocument[];
@@ -283,6 +536,7 @@ export interface NurseProfile {
 
 export interface PublicNurseCard {
   id: string;
+  uniqueId?: string;
   fullName: string;
   photoUrl: string;
   age: number;
@@ -302,6 +556,7 @@ export interface NurseApplicationDetail extends NurseProfile {
 export interface CreateNurseProfileDTO {
   userId: string;
   photoUrl: string;
+  status?: NurseApplicationStatus | "NOT_SUBMITTED";
   age?: number;
   dateOfBirth?: string;
   gender: string;

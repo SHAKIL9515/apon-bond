@@ -1,7 +1,7 @@
 import fs from "fs";
 import type { NextFunction, Request, Response } from "express";
-import { activityLogRepository, nurseProfileRepository, permissionRepository } from "../repositories/index.js";
-import { calculateAgeFromDob, type NurseDocumentCategory } from "../repositories/types.js";
+import { activityLogRepository, nurseProfileRepository, permissionRepository, userRepository } from "../repositories/index.js";
+import { calculateAgeFromDob, type NurseApplicationStatus, type NurseDocumentCategory } from "../repositories/types.js";
 import {
   deleteDocumentFile,
   parseMultipartRequest,
@@ -96,9 +96,11 @@ export class NurseController {
 
       const body = req.body || {};
       const {
+        firstName,
+        lastName,
         photoUrl,
-        age,
         dateOfBirth,
+        age,
         gender,
         education,
         experience,
@@ -122,9 +124,131 @@ export class NurseController {
         submissionStep,
         educations,
         experiences,
+        isEditing,
       } = body;
 
-      // 1. Validate Photo URL
+      const isStep5Legacy =
+        !fatherName &&
+        !motherName &&
+        !presentAddress &&
+        !emergencyContact &&
+        !bnmcRegistrationNumber &&
+        submissionStep !== 7 &&
+        declarationConfirmed !== true;
+
+      if (isStep5Legacy) {
+        // Step 5 Legacy Validation
+        if (!photoUrl || typeof photoUrl !== "string") {
+          res.status(400).json({ success: false, message: "Profile photo is required." });
+          return;
+        }
+        const isDataUrl = photoUrl.startsWith("data:image/");
+        const isHttpUrl = photoUrl.startsWith("http://") || photoUrl.startsWith("https://");
+        const isDocApi = photoUrl.startsWith("/api/nurse/documents/");
+        if (!isDataUrl && !isHttpUrl && !isDocApi) {
+          res.status(400).json({ success: false, message: "Profile photo must be a valid image URL or uploaded photo reference." });
+          return;
+        }
+
+        let computedAge = 0;
+        if (dateOfBirth) {
+          const dobDate = new Date(dateOfBirth);
+          if (isNaN(dobDate.getTime())) {
+            res.status(400).json({ success: false, message: "Invalid Date of Birth format." });
+            return;
+          }
+          computedAge = calculateAgeFromDob(dobDate);
+        } else if (age !== undefined) {
+          computedAge = typeof age === "number" ? age : parseInt(age, 10);
+        }
+        if (isNaN(computedAge) || computedAge < 18 || computedAge > 80) {
+          res.status(400).json({ success: false, message: "Age must be between 18 and 80." });
+          return;
+        }
+
+        if (!gender || typeof gender !== "string" || !gender.trim()) {
+          res.status(400).json({ success: false, message: "Gender is required." });
+          return;
+        }
+        if (!education || typeof education !== "string" || education.trim().length < 3) {
+          res.status(400).json({ success: false, message: "Education is required (minimum 3 characters)." });
+          return;
+        }
+        if (!experience || typeof experience !== "string" || experience.trim().length < 3) {
+          res.status(400).json({ success: false, message: "Experience is required (minimum 3 characters)." });
+          return;
+        }
+
+        const existing = await nurseProfileRepository.findByUserId(userId);
+        if (existing && existing.status === "REJECTED" && (existing.adminNotes || "").includes("[APPLICATION REJECTED]")) {
+          res.status(403).json({
+            success: false,
+            message: "This nurse application has been permanently closed and cannot be resubmitted. Please contact clinical administration.",
+          });
+          return;
+        }
+
+        const isResubmission = existing && existing.status === "REJECTED";
+        const isApprovedNurse = existing?.status === "APPROVED";
+        const targetStatus: NurseApplicationStatus = isApprovedNurse ? "APPROVED" : "PENDING";
+
+        const profile = await nurseProfileRepository.createOrUpdate({
+          userId,
+          photoUrl,
+          age: computedAge,
+          gender: gender.trim(),
+          education: education.trim(),
+          experience: experience.trim(),
+          status: targetStatus,
+        });
+
+        if (isResubmission) {
+          await activityLogRepository.create({
+            actorId: userId,
+            actorName: req.user?.phone || "Nurse Applicant",
+            action: "NURSE_APPLICATION_RESUBMITTED",
+            targetType: "NURSE_APPLICATION",
+            targetId: profile.id,
+            details: {
+              previousNotes: existing?.adminNotes || null,
+            },
+          }).catch(() => {});
+        }
+
+        res.status(200).json({
+          success: true,
+          message: isResubmission
+            ? "Nurse application updated and resubmitted for admin review."
+            : isApprovedNurse
+            ? "Nurse profile information updated successfully."
+            : "Nurse application profile submitted successfully for admin review.",
+          data: profile,
+        });
+        return;
+      }
+
+      // 1. Validate First Name and Last Name
+      const cleanFirstName = typeof firstName === "string" ? firstName.trim() : "";
+      const cleanLastName = typeof lastName === "string" ? lastName.trim() : "";
+      if (cleanFirstName || cleanLastName) {
+        if (!cleanFirstName || cleanFirstName.length < 2) {
+          res.status(400).json({
+            success: false,
+            message: "First name is required (minimum 2 characters).",
+          });
+          return;
+        }
+        if (!cleanLastName || cleanLastName.length < 1) {
+          res.status(400).json({
+            success: false,
+            message: "Last name is required.",
+          });
+          return;
+        }
+        await userRepository.update(userId, { fullName: `${cleanFirstName} ${cleanLastName}` });
+      }
+
+      // 2. Validate Photo URL
       if (!photoUrl || typeof photoUrl !== "string") {
         res.status(400).json({
           success: false,
@@ -139,12 +263,32 @@ export class NurseController {
       if (!isDataUrl && !isHttpUrl && !isDocApi) {
         res.status(400).json({
           success: false,
-          message: "Profile photo must be a valid image URL or uploaded photo reference.",
+          message: "Profile photo must be a valid uploaded photo reference or image URL.",
         });
         return;
       }
 
-      // 2. Validate Age & Date of Birth (single source of truth)
+      // 3. Validate Father Name (Mandatory)
+      const cleanFather = typeof fatherName === "string" ? fatherName.trim() : "";
+      if (!cleanFather || cleanFather.length < 2) {
+        res.status(400).json({
+          success: false,
+          message: "Father's name is required (minimum 2 characters).",
+        });
+        return;
+      }
+
+      // 4. Validate Mother Name (Mandatory)
+      const cleanMother = typeof motherName === "string" ? motherName.trim() : "";
+      if (!cleanMother || cleanMother.length < 2) {
+        res.status(400).json({
+          success: false,
+          message: "Mother's name is required (minimum 2 characters).",
+        });
+        return;
+      }
+
+      // 5. Validate Age & Date of Birth (single source of truth)
       let computedAge = 0;
       if (dateOfBirth) {
         const dobDate = new Date(dateOfBirth);
@@ -175,31 +319,134 @@ export class NurseController {
       } else {
         res.status(400).json({
           success: false,
-          message: "Date of Birth or Age is required.",
+          message: "Date of Birth is required.",
         });
         return;
       }
 
-      // 3. Validate Gender
-      if (!gender || typeof gender !== "string" || !gender.trim()) {
+      // 6. Validate Gender (Mandatory)
+      if (!gender || typeof gender !== "string" || !["Female", "Male", "Other"].includes(gender.trim())) {
         res.status(400).json({
           success: false,
-          message: "Gender is required.",
+          message: "Gender is required (Female, Male, or Other).",
         });
         return;
       }
 
-      // 4. Validate Educational Qualification
+      // 7. Validate Present Address (Mandatory)
+      if (!presentAddress || typeof presentAddress !== "object") {
+        res.status(400).json({
+          success: false,
+          message: "Present address is required.",
+        });
+        return;
+      }
+      const {
+        houseRoad: prH,
+        villageArea: prV,
+        postOffice: prP,
+        postCode: prC,
+        district: prD,
+        division: prDiv,
+      } = presentAddress;
+      if (
+        !prH?.trim() ||
+        !prV?.trim() ||
+        !prP?.trim() ||
+        !prC?.trim() ||
+        !prD?.trim() ||
+        !prDiv?.trim()
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "All present address fields (House/Road, Village/Area, Post Office, Post Code, District, Division) are required.",
+        });
+        return;
+      }
+
+      // 8. Validate Permanent Address (Mandatory)
+      const effPerm = isPermanentSameAsPresent ? presentAddress : permanentAddress;
+      if (!effPerm || typeof effPerm !== "object") {
+        res.status(400).json({
+          success: false,
+          message: "Permanent address is required.",
+        });
+        return;
+      }
+      const {
+        houseRoad: pmH,
+        villageArea: pmV,
+        postOffice: pmP,
+        postCode: pmC,
+        district: pmD,
+        division: pmDiv,
+      } = effPerm;
+      if (
+        !pmH?.trim() ||
+        !pmV?.trim() ||
+        !pmP?.trim() ||
+        !pmC?.trim() ||
+        !pmD?.trim() ||
+        !pmDiv?.trim()
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "All permanent address fields (House/Road, Village/Area, Post Office, Post Code, District, Division) are required.",
+        });
+        return;
+      }
+
+      // 9. Validate Emergency Contact (Mandatory)
+      if (!emergencyContact || typeof emergencyContact !== "object") {
+        res.status(400).json({
+          success: false,
+          message: "Emergency contact information is required.",
+        });
+        return;
+      }
+      const { contactPersonName, relationship, primaryEmergencyPhone } = emergencyContact;
+      if (!contactPersonName?.trim() || contactPersonName.trim().length < 2) {
+        res.status(400).json({
+          success: false,
+          message: "Emergency contact person name is required (minimum 2 characters).",
+        });
+        return;
+      }
+      if (!relationship?.trim()) {
+        res.status(400).json({
+          success: false,
+          message: "Emergency contact relationship is required.",
+        });
+        return;
+      }
+      if (!primaryEmergencyPhone?.trim()) {
+        res.status(400).json({
+          success: false,
+          message: "Primary emergency phone number is required.",
+        });
+        return;
+      }
+      const cleanPhone = primaryEmergencyPhone.trim().replace(/[\s-]/g, "");
+      const phoneRegex = /(^01[3-9]\d{8}$)|(^\+8801[3-9]\d{8}$)/;
+      if (!phoneRegex.test(cleanPhone)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid primary emergency phone format. Please enter a valid 11-digit Bangladesh phone number (01XXXXXXXXX).",
+        });
+        return;
+      }
+
+      // 10. Validate Educational Qualification (Mandatory)
       const cleanEducation = typeof education === "string" ? education.trim() : "";
       if (cleanEducation.length < 3 || cleanEducation.length > 500) {
         res.status(400).json({
           success: false,
-          message: "Educational qualification must be between 3 and 500 characters.",
+          message: "Educational qualification is required (minimum 3 characters).",
         });
         return;
       }
 
-      // 5. Validate Work Experience
+      // 11. Validate Work Experience (Mandatory)
       const cleanExperience = typeof experience === "string" ? experience.trim() : "";
       if (cleanExperience.length < 3 || cleanExperience.length > 1000) {
         res.status(400).json({
@@ -209,7 +456,25 @@ export class NurseController {
         return;
       }
 
-      // 6. Validate Blood Group if provided
+      // 12. Validate BNMC Registration Number & Category (Mandatory)
+      const cleanBnmcNum = typeof bnmcRegistrationNumber === "string" ? bnmcRegistrationNumber.trim() : "";
+      if (!cleanBnmcNum || cleanBnmcNum.length < 2) {
+        res.status(400).json({
+          success: false,
+          message: "BNMC registration number is required (minimum 2 characters).",
+        });
+        return;
+      }
+      const cleanBnmcCat = typeof bnmcRegistrationCategory === "string" ? bnmcRegistrationCategory.trim() : "";
+      if (!cleanBnmcCat) {
+        res.status(400).json({
+          success: false,
+          message: "BNMC registration category is required.",
+        });
+        return;
+      }
+
+      // 13. Validate Blood Group if provided
       if (bloodGroup && !VALID_BLOOD_GROUPS.includes(bloodGroup.toUpperCase())) {
         res.status(400).json({
           success: false,
@@ -218,30 +483,137 @@ export class NurseController {
         return;
       }
 
-      // Check if previous application existed and was rejected
+      // 14. Validate Mandatory Declaration
+      if (!declarationConfirmed) {
+        res.status(400).json({
+          success: false,
+          message: "Mandatory applicant declaration must be accepted before submission.",
+        });
+        return;
+      }
+
+      // Check existing application status and documents
       const existing = await nurseProfileRepository.findByUserId(userId);
+      if (existing && existing.status === "REJECTED" && (existing.adminNotes || "").includes("[APPLICATION REJECTED]")) {
+        res.status(403).json({
+          success: false,
+          message: "This nurse application has been permanently closed and cannot be resubmitted. Please contact clinical administration.",
+        });
+        return;
+      }
       const isResubmission = existing && existing.status === "REJECTED";
+      const isApprovedNurse = existing?.status === "APPROVED";
+      const targetStatus: NurseApplicationStatus = isApprovedNurse ? "APPROVED" : "PENDING";
+
+      // 15. Prevent Duplicate Submissions
+      if (existing && existing.status === "PENDING" && !isEditing && !isResubmission) {
+        res.status(400).json({
+          success: false,
+          message: "Your application has already been submitted and is currently pending clinical review.",
+        });
+        return;
+      }
+
+      // 16. Verify Mandatory Documents in Private Storage
+      const docs = existing?.documents || [];
+
+      // Check Profile Photo document
+      const hasPhotoDoc = docs.some((d) => d.documentCategory === "PROFILE_PHOTO") || isDocApi;
+      if (!hasPhotoDoc) {
+        res.status(400).json({
+          success: false,
+          message: "Nurse Profile Photo is mandatory. Please upload your profile photo (JPG/PNG, max 2 MB).",
+        });
+        return;
+      }
+
+      // Check NID Front
+      const hasNidFront = docs.some((d) => d.documentCategory === "NID_FRONT");
+      if (!hasNidFront) {
+        res.status(400).json({
+          success: false,
+          message: "National ID (NID) Front Side document is mandatory. Please upload your NID Front.",
+        });
+        return;
+      }
+
+      // Check NID Back
+      const hasNidBack = docs.some((d) => d.documentCategory === "NID_BACK");
+      if (!hasNidBack) {
+        res.status(400).json({
+          success: false,
+          message: "National ID (NID) Back Side document is mandatory. Please upload your NID Back.",
+        });
+        return;
+      }
+
+      // Check Educational Certificate (At least 1)
+      const hasEduCert = docs.some((d) => d.documentCategory === "EDUCATIONAL_CERTIFICATE");
+      if (!hasEduCert) {
+        res.status(400).json({
+          success: false,
+          message: "At least one Educational Qualification Certificate is mandatory. Please upload your educational certificate.",
+        });
+        return;
+      }
+
+      // Check BNMC Nursing Registration Certificate
+      const hasRegCert = docs.some((d) => d.documentCategory === "NURSING_REGISTRATION");
+      if (!hasRegCert) {
+        res.status(400).json({
+          success: false,
+          message: "BNMC Nursing Registration Certificate is mandatory. Please upload your registration certificate.",
+        });
+        return;
+      }
+
+      // Conditional: Training Certificate (if specialized training entered)
+      const hasTrainingInfo = Array.isArray(specializedTrainings) && specializedTrainings.length > 0;
+      if (hasTrainingInfo) {
+        const hasTrainingDoc = docs.some((d) => d.documentCategory === "TRAINING_CERTIFICATE");
+        if (!hasTrainingDoc) {
+          res.status(400).json({
+            success: false,
+            message: "Specialized Training Certificate is mandatory when specialized training records are provided.",
+          });
+          return;
+        }
+      }
+
+      // Conditional: Experience Certificate (if clinical experience entered)
+      const hasExpRecords = Array.isArray(experiences) && experiences.length > 0;
+      if (hasExpRecords) {
+        const hasExpDoc = docs.some((d) => d.documentCategory === "EXPERIENCE_CERTIFICATE");
+        if (!hasExpDoc) {
+          res.status(400).json({
+            success: false,
+            message: "Work Experience Certificate is mandatory when clinical experience details are provided.",
+          });
+          return;
+        }
+      }
 
       // Create or update complete profile
       const profile = await nurseProfileRepository.createOrUpdate({
         userId,
         photoUrl,
+        status: targetStatus,
         age: computedAge,
         dateOfBirth: dateOfBirth ? String(dateOfBirth).slice(0, 10) : undefined,
         gender: gender.trim(),
         education: cleanEducation,
         experience: cleanExperience,
-        fatherName: fatherName?.trim() || undefined,
-        motherName: motherName?.trim() || undefined,
+        fatherName: cleanFather,
+        motherName: cleanMother,
         bloodGroup: bloodGroup ? bloodGroup.toUpperCase() : undefined,
         nationality: nationality?.trim() || "Bangladeshi",
         secondaryPhone: secondaryPhone?.trim() || undefined,
         presentAddress: presentAddress || undefined,
-        permanentAddress: permanentAddress || undefined,
+        permanentAddress: effPerm || undefined,
         isPermanentSameAsPresent: Boolean(isPermanentSameAsPresent),
         emergencyContact: emergencyContact || undefined,
-        bnmcRegistrationNumber: bnmcRegistrationNumber?.trim() || undefined,
-        bnmcRegistrationCategory: bnmcRegistrationCategory?.trim() || undefined,
+        bnmcRegistrationNumber: cleanBnmcNum,
+        bnmcRegistrationCategory: cleanBnmcCat,
         licenseExpiryDate: licenseExpiryDate ? String(licenseExpiryDate).slice(0, 10) : undefined,
         clinicalSkills: Array.isArray(clinicalSkills) ? clinicalSkills : undefined,
         specializedTrainings: Array.isArray(specializedTrainings) ? specializedTrainings : undefined,
@@ -271,6 +643,8 @@ export class NurseController {
         success: true,
         message: isResubmission
           ? "Nurse application updated and resubmitted for admin review."
+          : isApprovedNurse
+          ? "Nurse profile information updated successfully."
           : "Nurse application profile submitted successfully for admin review.",
         data: profile,
       });
@@ -341,6 +715,7 @@ export class NurseController {
           gender: "Not specified",
           education: "In progress",
           experience: "In progress",
+          status: "NOT_SUBMITTED",
         });
       }
 
@@ -370,6 +745,7 @@ export class NurseController {
           gender: profile.gender,
           education: profile.education,
           experience: profile.experience,
+          status: profile.status,
         });
       }
 

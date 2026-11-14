@@ -98,6 +98,7 @@ export function calculateAgeFromDob(dob: string | Date | undefined | null): numb
  */
 export interface PublicNurseCard {
   id: string;
+  uniqueId?: string;
   fullName: string;
   photoUrl: string;
   age: number;
@@ -112,6 +113,7 @@ export interface PublicNurseCard {
 export interface NurseProfile {
   id?: string;
   userId?: string;
+  uniqueId?: string;
   status: NurseApplicationStatus;
   photoUrl?: string;
   age?: number;
@@ -152,6 +154,8 @@ export interface NurseProfile {
  * Complete DTO for creating or updating a nurse application profile
  */
 export interface CompleteNurseProfileDTO {
+  firstName?: string;
+  lastName?: string;
   photoUrl: string;
   age?: number;
   dateOfBirth?: string;
@@ -197,6 +201,7 @@ export interface SubmitNurseProfileDTO {
 export interface AdminNurseApplication {
   id: string;
   userId: string;
+  uniqueId?: string;
   fullName: string;
   phone: string;
   email?: string;

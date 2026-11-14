@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useAuthenticatedAvatar } from "./hooks/useAuthenticatedAvatar";
 import heroPhoto from "./assets/images/home-care.jpg";
 import nursePhoto from "./assets/images/nursing.jpg";
 import patientPhoto from "./assets/images/patient-care.jpg";
@@ -18,6 +19,12 @@ import { AdminPortal } from "./components/admin/AdminPortal";
 import { NursePortal } from "./components/nurse/NursePortal";
 import { PatientPortal } from "./components/patient/PatientPortal";
 import { NurseDirectory } from "./components/nurse/NurseDirectory";
+import { IdentityVerificationModal } from "./components/verification/IdentityVerificationModal";
+import {
+  getCareRecipients,
+  RELATIONSHIP_LABELS,
+  type CareRecipient,
+} from "./services/clientApi";
 
 type IconName =
   | "heart"
@@ -376,6 +383,7 @@ export default function App() {
       return null;
     }
   });
+  const { blobUrl: navAvatarBlobUrl } = useAuthenticatedAvatar(currentUser?.profilePictureUrl);
 
   const [myBookings, setMyBookings] = useState<Booking[]>([]);
   const [myBookingsLoading, setMyBookingsLoading] = useState(false);
@@ -383,18 +391,60 @@ export default function App() {
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
   const [activePortal, setActivePortal] = useState<"admin" | "employee" | "nurse" | "patient" | null>(null);
   const [showNurseDirectory, setShowNurseDirectory] = useState(false);
+  const [showVerificationModal, setShowVerificationModal] = useState(false);
+  const [verifyIdQuery, setVerifyIdQuery] = useState("");
+
+  // Care recipient selection state for booking modal
+  const [activeRecipients, setActiveRecipients] = useState<CareRecipient[]>([]);
+  const [selectedRecipientId, setSelectedRecipientId] = useState<string>("");
+  const [bookingPatientName, setBookingPatientName] = useState<string>("");
+  const [bookingPatientPhone, setBookingPatientPhone] = useState<string>("");
+  const [bookingArea, setBookingArea] = useState<string>("");
 
   // Helper to detect current target route from URL pathname or hash
-  function getRouteFromLocation(): "admin" | "employee" | "nurse" | "patient" | "nurses" | null {
+  function getRouteFromLocation(): "admin" | "employee" | "nurse" | "patient" | "nurses" | "verify" | null {
     const path = window.location.pathname.toLowerCase();
     const hash = window.location.hash.toLowerCase();
 
     if (path === "/admin" || hash === "#/admin") return "admin";
     if (path === "/employee" || hash === "#/employee" || hash === "#/staff") return "employee";
     if (path === "/nurse" || hash === "#/nurse") return "nurse";
-    if (path === "/patient" || hash === "#/patient" || hash === "#/dashboard") return "patient";
+    if (
+      path === "/patient" ||
+      path.startsWith("/patient/") ||
+      hash === "#/patient" ||
+      hash.startsWith("#/patient/") ||
+      hash === "#/dashboard"
+    ) {
+      return "patient";
+    }
     if (path === "/nurses" || hash === "#/nurses") return "nurses";
+    if (path === "/verify" || hash === "#/verify") return "verify";
     return null;
+  }
+
+  // Helper to determine initial tab for PatientPortal
+  function getPatientInitialTab(): "bookings" | "care-recipients" | "profile" {
+    const path = window.location.pathname.toLowerCase();
+    const hash = window.location.hash.toLowerCase();
+    if (path.includes("/recipients") || hash.includes("/recipients")) return "care-recipients";
+    if (path.includes("/profile") || hash.includes("/profile")) return "profile";
+    return "bookings";
+  }
+
+  // Open the public Identity Verification modal (/verify)
+  function openVerification(id?: string) {
+    if (id) setVerifyIdQuery(id);
+    setShowVerificationModal(true);
+  }
+
+  // Close the public Identity Verification modal
+  function closeVerification() {
+    setShowVerificationModal(false);
+    setVerifyIdQuery("");
+    if (window.location.pathname === "/verify" || window.location.search.includes("id=")) {
+      window.history.pushState(null, "", "/");
+    }
   }
 
   // Open the public Nurse Directory (/nurses)
@@ -634,6 +684,14 @@ export default function App() {
         return;
       }
 
+      const searchParams = new URLSearchParams(window.location.search);
+      const urlId = searchParams.get("id") || searchParams.get("verify");
+      if (urlId || targetRoute === "verify") {
+        setModal(null);
+        openVerification(urlId || undefined);
+        return;
+      }
+
       setShowNurseDirectory(false);
 
       if (!currentUser) {
@@ -758,6 +816,19 @@ export default function App() {
         handleTrackBooking(undefined, value.initialRef);
       }
     }
+    if (value.type === "booking") {
+      setSelectedRecipientId("");
+      setBookingPatientName(currentUser ? currentUser.fullName : "");
+      setBookingPatientPhone(currentUser ? currentUser.phone : "");
+      setBookingArea("");
+      if (currentUser && currentUser.role === "PATIENT") {
+        getCareRecipients(false)
+          .then((recs) => setActiveRecipients(recs))
+          .catch(() => setActiveRecipients([]));
+      } else {
+        setActiveRecipients([]);
+      }
+    }
     setModal(value);
     setMenu(false);
     if (value.type === "dashboard") {
@@ -772,17 +843,24 @@ export default function App() {
 
     const form = e.currentTarget;
     const formData = new FormData(form);
-    const patientName = (formData.get("name") as string)?.trim() || "";
-    const patientPhone = (formData.get("phone") as string)?.trim() || "";
     const serviceTitle = (formData.get("service") as string)?.trim() || "";
     const preferredDate = (formData.get("date") as string)?.trim() || "";
-    const area = (formData.get("area") as string)?.trim() || "";
+    const area = bookingArea.trim() || (formData.get("area") as string)?.trim() || "";
+
+    const careRecipientId =
+      currentUser && currentUser.role === "PATIENT" && selectedRecipientId
+        ? selectedRecipientId
+        : null;
+
+    const patientName = bookingPatientName.trim() || (formData.get("name") as string)?.trim() || "";
+    const patientPhone = bookingPatientPhone.trim() || (formData.get("phone") as string)?.trim() || "";
 
     try {
+      // Identity is derived from session; body userId is never sent as trusted ownership claim
       const response = await submitBooking({
-        userId: currentUser?.id || null,
-        patientName,
-        patientPhone,
+        careRecipientId,
+        patientName: patientName || undefined,
+        patientPhone: patientPhone || undefined,
         serviceTitle,
         preferredDate,
         area,
@@ -971,7 +1049,7 @@ export default function App() {
                   ? t("Staff Portal", "কর্মী পোর্টাল")
                   : currentUser.role === "NURSE"
                     ? t("Nurse Portal", "নার্স পোর্টাল")
-                    : t("Patient Portal", "পেশেন্ট পোর্টাল"),
+                    : t("Client Portal", "ক্লায়েন্ট পোর্টাল"),
             action: () => openRoleDashboard(currentUser),
           },
         ]
@@ -990,6 +1068,10 @@ export default function App() {
     {
       label: t("Nurse", "নার্স"),
       action: () => openNurseDirectory(),
+    },
+    {
+      label: t("Verify ID", "আইডি যাচাই"),
+      action: () => openVerification(),
     },
     { label: t("Service Category", "সেবার বিভাগ"), href: "#categories" },
     { label: t("Package Price", "প্যাকেজ মূল্য"), href: "#services" },
@@ -1087,17 +1169,25 @@ export default function App() {
                           ? t("Open Staff Operations Portal", "কর্মী পোর্টাল খুলুন")
                           : currentUser.role === "NURSE"
                             ? t("Open Nurse Portal", "নার্স পোর্টাল খুলুন")
-                            : t("Open Patient Portal", "পেশেন্ট পোর্টাল খুলুন")
+                            : t("Open Client Portal", "ক্লায়েন্ট পোর্টাল খুলুন")
                     }
                   >
                     <span>
-                      {currentUser.role === "ADMIN"
-                        ? "🛡️"
-                        : currentUser.role === "EMPLOYEE"
-                          ? "💼"
-                          : currentUser.role === "NURSE"
-                            ? "🩺"
-                            : "👤"}
+                      {navAvatarBlobUrl ? (
+                        <img
+                          src={navAvatarBlobUrl}
+                          alt=""
+                          style={{ width: "16px", height: "16px", borderRadius: "50%", objectFit: "cover", verticalAlign: "middle" }}
+                        />
+                      ) : currentUser.role === "ADMIN" ? (
+                        "🛡️"
+                      ) : currentUser.role === "EMPLOYEE" ? (
+                        "💼"
+                      ) : currentUser.role === "NURSE" ? (
+                        "🩺"
+                      ) : (
+                        "👤"
+                      )}
                     </span>
                     <span>
                       {currentUser.role === "ADMIN"
@@ -1106,7 +1196,7 @@ export default function App() {
                           ? t("Staff Portal", "কর্মী পোর্টাল")
                           : currentUser.role === "NURSE"
                             ? t("Nurse Portal", "নার্স পোর্টাল")
-                            : t("Patient Portal", "পেশেন্ট পোর্টাল")}
+                            : t("Client Portal", "ক্লায়েন্ট পোর্টাল")}
                     </span>
                   </button>
                   <button
@@ -1119,7 +1209,7 @@ export default function App() {
                           ? t("Open Staff Operations Dashboard", "কর্মী পোর্টাল খুলুন")
                           : currentUser.role === "NURSE"
                             ? t("Open Nurse Care Dashboard", "নার্স ড্যাশবোর্ড দেখুন")
-                            : t("Open Patient Care Dashboard", "পেশেন্ট ড্যাশবোর্ড দেখুন")
+                            : t("Open Client Portal", "ক্লায়েন্ট পোর্টাল দেখুন")
                     }
                   >
                     <Icon name="user" size={14} />
@@ -1149,7 +1239,7 @@ export default function App() {
                         textTransform: "uppercase",
                       }}
                     >
-                      {currentUser.role}
+                      {currentUser.role === "PATIENT" ? "CLIENT" : currentUser.role}
                     </span>
                   </button>
                   <button
@@ -1157,8 +1247,8 @@ export default function App() {
                       if (
                         confirm(
                           t(
-                            `Signed in as ${currentUser.fullName} (${currentUser.role}). Sign out?`,
-                            `${currentUser.fullName} (${currentUser.role}) হিসেবে লগইন আছেন। লগআউট করতে চান?`,
+                            `Signed in as ${currentUser.fullName} (${currentUser.role === "PATIENT" ? "Client" : currentUser.role}). Sign out?`,
+                            `${currentUser.fullName} (${currentUser.role === "PATIENT" ? "ক্লায়েন্ট" : currentUser.role}) হিসেবে লগইন আছেন। লগআউট করতে চান?`,
                           ),
                         )
                       ) {
@@ -1836,7 +1926,7 @@ export default function App() {
                         ? t("Go to Staff Portal", "কর্মী পোর্টালে যান")
                         : currentUser.role === "NURSE"
                           ? t("Go to Nurse Portal", "নার্স পোর্টালে যান")
-                          : t("Go to Patient Portal", "পেশেন্ট পোর্টালে যান")}
+                          : t("Go to Client Portal", "ক্লায়েন্ট পোর্টালে যান")}
                   </button>
                 )}
                 <button
@@ -1885,9 +1975,20 @@ export default function App() {
                       fontSize: "20px",
                       fontWeight: 700,
                       boxShadow: "0 4px 12px rgba(2, 132, 199, 0.25)",
+                      overflow: "hidden",
                     }}
                   >
-                    {currentUser.fullName ? currentUser.fullName.charAt(0).toUpperCase() : "U"}
+                    {navAvatarBlobUrl ? (
+                      <img
+                        src={navAvatarBlobUrl}
+                        alt=""
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                      />
+                    ) : currentUser.fullName ? (
+                      currentUser.fullName.charAt(0).toUpperCase()
+                    ) : (
+                      "U"
+                    )}
                   </div>
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1909,7 +2010,7 @@ export default function App() {
                           ? t("Nurse", "নার্স")
                           : currentUser.role === "ADMIN"
                             ? t("Admin", "অ্যাডমিন")
-                            : t("Patient", "রোগী")}
+                            : t("Client", "ক্লায়েন্ট")}
                       </span>
                     </div>
                     <div style={{ fontSize: "12px", color: "var(--muted)", marginTop: "2px" }}>
@@ -2972,8 +3073,8 @@ export default function App() {
                           `আবারও স্বাগতম, ${currentUser?.fullName || "ব্যবহারকারী"}।`,
                         )
                       : t(
-                          `Welcome to Apon Bond, ${currentUser?.fullName || "User"}. Your ${modal.nurse ? "Nurse" : "Patient"} account is ready.`,
-                          `আপন বন্ডে স্বাগতম, ${currentUser?.fullName || "ব্যবহারকারী"}। আপনার ${modal.nurse ? "নার্স" : "রোগী"} অ্যাকাউন্ট প্রস্তুত।`,
+                          `Welcome to Apon Bond, ${currentUser?.fullName || "User"}. Your ${modal.nurse ? "Nurse" : "Client"} account is ready.`,
+                          `আপন বন্ডে স্বাগতম, ${currentUser?.fullName || "ব্যবহারকারী"}। আপনার ${modal.nurse ? "নার্স" : "ক্লায়েন্ট"} অ্যাকাউন্ট প্রস্তুত।`,
                         )}
                 </p>
 
@@ -3068,7 +3169,7 @@ export default function App() {
                           ? t("Open Staff Portal", "কর্মী পোর্টাল খুলুন")
                           : currentUser.role === "NURSE"
                             ? t("Open Nurse Portal", "নার্স পোর্টাল খুলুন")
-                            : t("Open Patient Portal", "পেশেন্ট পোর্টাল খুলুন")}
+                            : t("Open Client Portal", "ক্লায়েন্ট পোর্টাল খুলুন")}
                     </button>
                   )}
                   {!currentUser && modal.type === "booking" && confirmedBooking && (
@@ -3118,8 +3219,8 @@ export default function App() {
                       )
                     : modal.mode === "signin"
                       ? t(
-                          "Sign in to access your Patient, Nurse, Staff, or Admin portal.",
-                          "আপনার পেশেন্ট, নার্স, কর্মী বা অ্যাডমিন পোর্টালে প্রবেশ করুন।",
+                          "Sign in to access your Client, Nurse, Staff, or Admin portal.",
+                          "আপনার ক্লায়েন্ট, নার্স, কর্মী বা অ্যাডমিন পোর্টালে প্রবেশ করুন।",
                         )
                       : modal.nurse
                         ? t(
@@ -3152,6 +3253,68 @@ export default function App() {
                   </div>
                 )}
 
+                {modal.type === "booking" && currentUser && currentUser.role === "PATIENT" && (
+                  <div
+                    style={{
+                      marginBottom: "14px",
+                      background: "var(--tint-subtle, #f8fafc)",
+                      padding: "12px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle, #e2e8f0)",
+                    }}
+                  >
+                    <label style={{ display: "block", fontSize: "13px", fontWeight: 600, color: "var(--text-main)", marginBottom: "6px" }}>
+                      {t("Who is receiving care?", "সেবা কে গ্রহণ করবেন?")}
+                    </label>
+                    <select
+                      value={selectedRecipientId}
+                      onChange={(e) => {
+                        const recId = e.target.value;
+                        setSelectedRecipientId(recId);
+                        const found = activeRecipients.find((r) => r.id === recId);
+                        if (found) {
+                          setBookingPatientName(found.fullName);
+                          setBookingPatientPhone(found.primaryPhone || currentUser.phone || "");
+                          if (found.address) setBookingArea(found.address);
+                        } else {
+                          setBookingPatientName(currentUser.fullName || "");
+                          setBookingPatientPhone(currentUser.phone || "");
+                          setBookingArea("");
+                        }
+                      }}
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "13px",
+                        background: "#ffffff",
+                      }}
+                    >
+                      <option value="">
+                        {activeRecipients.length > 0
+                          ? t("-- Select a Care Recipient (or specify below) --", "-- সেবাগ্রহীতা নির্বাচন করুন (অথবা নিচে লিখুন) --")
+                          : t("Self / Someone else (Enter details below)", "নিজে / অন্য কেউ (নিচে বিবরণ লিখুন)")}
+                      </option>
+                      {activeRecipients.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.fullName} ({bn ? RELATIONSHIP_LABELS[r.relationship]?.bn : RELATIONSHIP_LABELS[r.relationship]?.en})
+                        </option>
+                      ))}
+                      {activeRecipients.length > 0 && (
+                        <option value="">
+                          {t("+ Someone else (Enter name & phone below)", "+ অন্য কেউ (নিচে নাম ও ফোন লিখুন)")}
+                        </option>
+                      )}
+                    </select>
+                    {selectedRecipientId ? (
+                      <div style={{ marginTop: "6px", fontSize: "11px", color: "#166534", fontWeight: 600 }}>
+                        ✓ {t("Care recipient profile linked to this booking.", "এই বুকিংয়ের সাথে সেবাগ্রহীতার প্রোফাইল যুক্ত হবে।")}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
                 {(modal.type === "booking" || modal.mode === "signup") && (
                   <label>
                     {t("Full name", "পূর্ণ নাম")}
@@ -3159,7 +3322,9 @@ export default function App() {
                       name="name"
                       autoComplete="name"
                       placeholder={t("Your full name", "আপনার পূর্ণ নাম")}
-                      required
+                      value={modal.type === "booking" ? bookingPatientName : undefined}
+                      onChange={modal.type === "booking" ? (e) => setBookingPatientName(e.target.value) : undefined}
+                      required={modal.type === "booking" ? !selectedRecipientId : true}
                     />
                   </label>
                 )}
@@ -3185,7 +3350,9 @@ export default function App() {
                         placeholder="01XXXXXXXXX"
                         pattern="(?:\\+?880|0)1[3-9][0-9]{8}"
                         title="Enter a valid Bangladesh mobile number, such as 01712345678"
-                        required
+                        value={modal.type === "booking" ? bookingPatientPhone : undefined}
+                        onChange={modal.type === "booking" ? (e) => setBookingPatientPhone(e.target.value) : undefined}
+                        required={modal.type === "booking" ? !selectedRecipientId : true}
                       />
                     </label>
                     {modal.type === "account" && modal.mode === "signup" && (
@@ -3231,6 +3398,8 @@ export default function App() {
                         <input
                           name="area"
                           placeholder={t("e.g. Dhanmondi", "যেমন: ধানমন্ডি")}
+                          value={modal.type === "booking" ? bookingArea : undefined}
+                          onChange={modal.type === "booking" ? (e) => setBookingArea(e.target.value) : undefined}
                           required
                         />
                       </label>
@@ -3267,7 +3436,7 @@ export default function App() {
                         ? t("Creating Account...", "অ্যাকাউন্ট তৈরি হচ্ছে...")
                         : modal.nurse
                           ? t("Register as Nurse", "নার্স হিসেবে নিবন্ধন করুন")
-                          : t("Create Patient Account", "অ্যাকাউন্ট তৈরি করুন")}
+                          : t("Create Client Account", "ক্লায়েন্ট অ্যাকাউন্ট তৈরি করুন")}
                   <Icon name="arrow" size={17} />
                 </button>
 
@@ -3294,6 +3463,7 @@ export default function App() {
 
       {activePortal && (activePortal === "admin" || activePortal === "employee") && currentUser && (currentUser.role === "ADMIN" || currentUser.role === "EMPLOYEE") && (
         <AdminPortal
+          key={currentUser.id}
           currentUser={currentUser}
           onClose={closePortal}
           lang={lang}
@@ -3302,6 +3472,7 @@ export default function App() {
 
       {activePortal === "nurse" && currentUser && (currentUser.role === "NURSE" || currentUser.role === "ADMIN") && (
         <NursePortal
+          key={currentUser.id}
           currentUser={currentUser}
           onClose={closePortal}
           onLogout={handleLogout}
@@ -3311,6 +3482,7 @@ export default function App() {
 
       {activePortal === "patient" && currentUser && (
         <PatientPortal
+          key={currentUser.id}
           currentUser={currentUser}
           onClose={closePortal}
           onLogout={handleLogout}
@@ -3319,6 +3491,8 @@ export default function App() {
             open({ type: "booking" });
           }}
           lang={lang}
+          initialTab={getPatientInitialTab()}
+          onUserUpdate={(updated) => setCurrentUser(updated)}
         />
       )}
 
@@ -3327,6 +3501,15 @@ export default function App() {
           onClose={closeNurseDirectory}
           lang={lang}
           onToggleLang={() => setLang(lang === "en" ? "bn" : "en")}
+          onVerifyId={(uid) => openVerification(uid)}
+        />
+      )}
+
+      {showVerificationModal && (
+        <IdentityVerificationModal
+          initialId={verifyIdQuery}
+          onClose={closeVerification}
+          lang={lang}
         />
       )}
     </>

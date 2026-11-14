@@ -25,6 +25,17 @@ import {
   type BookingCareRecordResponse,
 } from "../../services/adminApi";
 import type { Booking } from "../../services/bookingApi";
+import {
+  getAdminNurseApplications,
+  updateNurseApplicationStatus,
+  type AdminNurseApplication,
+  type NurseDocument,
+  type NurseEducation,
+  type NurseExperience,
+  calculateAgeFromDob,
+} from "../../services/nurseApi";
+import { api } from "../../services/api";
+import { ServiceManagementTab } from "./ServiceManagementTab";
 
 interface AdminPortalProps {
   currentUser: AuthUser;
@@ -32,7 +43,7 @@ interface AdminPortalProps {
   lang: "en" | "bn";
 }
 
-type TabType = "overview" | "employees" | "permissions" | "bookings" | "users" | "messages" | "activity";
+type TabType = "overview" | "nurse-applications" | "services" | "employees" | "permissions" | "bookings" | "users" | "messages" | "activity";
 
 const PERMISSION_GROUPS: Record<
   string,
@@ -153,6 +164,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
   const [logs, setLogs] = useState<ActivityLogItem[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
 
+  // Nurse Applications state
+  const [nurseApps, setNurseApps] = useState<AdminNurseApplication[]>([]);
+  const [nurseAppsLoading, setNurseAppsLoading] = useState(false);
+  const [nurseAppsError, setNurseAppsError] = useState<string | null>(null);
+  const [nurseAppFilter, setNurseAppFilter] = useState<"ALL" | "PENDING" | "APPROVED" | "REJECTED">("ALL");
+  const [nurseAppSearch, setNurseAppSearch] = useState("");
+  const [selectedApp, setSelectedApp] = useState<AdminNurseApplication | null>(null);
+  const [appModalTab, setAppModalTab] = useState<"profile" | "qualifications" | "experience" | "documents" | "history">("profile");
+  const [reviewActionLoading, setReviewActionLoading] = useState(false);
+  const [reviewActionError, setReviewActionError] = useState<string | null>(null);
+  const [showDecisionModal, setShowDecisionModal] = useState<"APPROVE" | "RESUBMIT" | "REJECT" | null>(null);
+  const [decisionNotes, setDecisionNotes] = useState("");
+
+  // Document preview & download state
+  const [previewDoc, setPreviewDoc] = useState<{ doc: NurseDocument; url: string; isPdf: boolean } | null>(null);
+  const [docLoadingId, setDocLoadingId] = useState<string | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
+
   const isAdmin = currentUser.role === "ADMIN";
   const userPermissions = new Set<string>(currentUser.permissions || []);
 
@@ -166,6 +195,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
     switch (tab) {
       case "overview":
         return true;
+      case "nurse-applications":
+        return hasPermission("nurses:read") || hasPermission("nurses:write");
       case "bookings":
         return hasPermission("bookings:read") || hasPermission("bookings:write");
       case "users":
@@ -183,6 +214,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
 
   const canWriteBookings = isAdmin || hasPermission("bookings:write");
   const canAssignNurses = isAdmin || hasPermission("nurses:write") || hasPermission("bookings:write");
+  const canWriteNurses = isAdmin || hasPermission("nurses:write");
 
   // Data fetchers
   const loadStats = async () => {
@@ -301,6 +333,125 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
     }
   };
 
+  const loadNurseApplications = async (statusFilter?: "ALL" | "PENDING" | "APPROVED" | "REJECTED") => {
+    if (!isAdmin && !hasPermission("nurses:read") && !hasPermission("nurses:write")) return;
+    setNurseAppsLoading(true);
+    setNurseAppsError(null);
+    try {
+      const filter = statusFilter !== undefined ? statusFilter : nurseAppFilter;
+      const data = await getAdminNurseApplications(filter);
+      setNurseApps(data);
+      if (selectedApp) {
+        const fresh = data.find((a) => a.id === selectedApp.id);
+        if (fresh) setSelectedApp(fresh);
+      }
+    } catch (err: any) {
+      setNurseAppsError(err.message || t("Failed to load nurse applications.", "নার্স আবেদন তালিকা লোড করতে ব্যর্থ হয়েছে।"));
+    } finally {
+      setNurseAppsLoading(false);
+    }
+  };
+
+  const handleNurseFilterChange = (status: "ALL" | "PENDING" | "APPROVED" | "REJECTED") => {
+    setNurseAppFilter(status);
+    loadNurseApplications(status);
+  };
+
+  const handlePreviewDocument = async (doc: NurseDocument) => {
+    try {
+      setDocLoadingId(doc.id);
+      setDocError(null);
+      const isPdf = doc.mimeType === "application/pdf" || doc.originalFilename.toLowerCase().endsWith(".pdf");
+      const blob = await api.getBlob(`/api/nurse/documents/${doc.id}`);
+      const objectUrl = URL.createObjectURL(blob);
+      setPreviewDoc({ doc, url: objectUrl, isPdf });
+    } catch (err: any) {
+      setDocError(err.message || t("Failed to load document preview. Ensure you have authorized access.", "ডকুমেন্ট প্রিভিউ লোড করা সম্ভব হয়নি।"));
+    } finally {
+      setDocLoadingId(null);
+    }
+  };
+
+  const handleDownloadDocument = async (doc: NurseDocument) => {
+    try {
+      setDocLoadingId(doc.id);
+      setDocError(null);
+      const blob = await api.getBlob(`/api/nurse/documents/${doc.id}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.originalFilename || `document_${doc.id}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err: any) {
+      alert(err.message || t("Failed to download document.", "ডকুমেন্ট ডাউনলোড করতে ব্যর্থ হয়েছে।"));
+    } finally {
+      setDocLoadingId(null);
+    }
+  };
+
+  const handleCloseDocPreview = () => {
+    if (previewDoc?.url) {
+      URL.revokeObjectURL(previewDoc.url);
+    }
+    setPreviewDoc(null);
+    setDocError(null);
+  };
+
+  const handleExecuteDecision = async () => {
+    if (!selectedApp || !showDecisionModal) return;
+    if (!canWriteNurses) {
+      setReviewActionError(t("You do not have write permission (nurses:write) to review applications.", "আপনার আবেদন অনুমোদন বা বাতিলের অনুমতি নেই।"));
+      return;
+    }
+
+    const trimmedNotes = decisionNotes.trim();
+    if ((showDecisionModal === "RESUBMIT" || showDecisionModal === "REJECT") && (!trimmedNotes || trimmedNotes.length < 5)) {
+      setReviewActionError(t("Please provide a detailed reason / feedback (minimum 5 characters).", "অনুগ্রহ করে অন্তত ৫ অক্ষরের সুস্পষ্ট কারণ বা নির্দেশনা লিখুন।"));
+      return;
+    }
+
+    setReviewActionLoading(true);
+    setReviewActionError(null);
+
+    try {
+      let finalStatus: "APPROVED" | "REJECTED";
+      let formattedNotes = trimmedNotes;
+
+      if (showDecisionModal === "APPROVE") {
+        finalStatus = "APPROVED";
+        formattedNotes = trimmedNotes || "Approved by clinical board administrator.";
+      } else if (showDecisionModal === "RESUBMIT") {
+        finalStatus = "REJECTED";
+        formattedNotes = `[REVISION REQUESTED] ${trimmedNotes}`;
+      } else {
+        finalStatus = "REJECTED";
+        formattedNotes = `[APPLICATION REJECTED] ${trimmedNotes}`;
+      }
+
+      const updated = await updateNurseApplicationStatus(selectedApp.id, finalStatus, formattedNotes);
+      setSelectedApp((prev) => (prev ? { ...prev, ...updated, status: finalStatus, adminNotes: formattedNotes } : null));
+      setShowDecisionModal(null);
+      setDecisionNotes("");
+      await loadNurseApplications();
+      if (isAdmin) loadLogs();
+    } catch (err: any) {
+      setReviewActionError(err.message || t("Failed to update application decision.", "সিদ্ধান্ত সংরক্ষণ করতে ব্যর্থ হয়েছে।"));
+    } finally {
+      setReviewActionLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (previewDoc?.url) {
+        URL.revokeObjectURL(previewDoc.url);
+      }
+    };
+  }, [previewDoc]);
+
   useEffect(() => {
     // Only load operational data permitted for current role
     loadStats();
@@ -309,6 +460,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
       getPermissionCatalogue().then(setCatalogue).catch(() => {});
       loadEmployees();
       loadLogs();
+    }
+
+    if (isAdmin || hasPermission("nurses:read") || hasPermission("nurses:write")) {
+      loadNurseApplications();
     }
 
     if (isAdmin || hasPermission("bookings:read") || hasPermission("bookings:write")) {
@@ -355,7 +510,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
     return (
       u.fullName.toLowerCase().includes(userSearch.toLowerCase()) ||
       u.phone.includes(userSearch) ||
-      (u.email && u.email.toLowerCase().includes(userSearch.toLowerCase()))
+      (u.email && u.email.toLowerCase().includes(userSearch.toLowerCase())) ||
+      (u.uniqueId && u.uniqueId.toLowerCase().includes(userSearch.toLowerCase()))
     );
   });
 
@@ -686,7 +842,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+          {/* Admin / Employee Unique ID Badge */}
+          {currentUser.uniqueId && (
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                background: "rgba(255,255,255,0.12)",
+                border: "1px solid rgba(255,255,255,0.25)",
+                padding: "5px 12px",
+                borderRadius: "20px",
+                fontSize: "12px",
+                color: "#FFFFFF",
+              }}
+            >
+              <span>🛡️ {isAdmin ? t("Admin ID:", "অ্যাডমিন আইডি:") : t("Staff ID:", "কর্মী আইডি:")}</span>
+              <span style={{ fontWeight: 800, fontFamily: "monospace", letterSpacing: "0.05em", color: "#67E8F9" }}>
+                {currentUser.uniqueId}
+              </span>
+            </div>
+          )}
+
           <div
             style={{
               display: "flex",
@@ -775,6 +953,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
           <nav style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             {[
               { id: "overview" as TabType, label: t("Dashboard Overview", "ড্যাশবোর্ড সারসংক্ষেপ"), icon: "📊" },
+              ...(isAdmin || hasPermission("nurses:read") || hasPermission("nurses:write")
+                ? [{ id: "nurse-applications" as TabType, label: t("Nurse Applications", "নার্স আবেদন পর্যালোচনা"), icon: "📋" }]
+                : []),
+              ...(isAdmin ? [{ id: "services" as TabType, label: t("Service Management", "সেবা ও মূল্য ব্যবস্থাপনা"), icon: "💼" }] : []),
               ...(isAdmin ? [{ id: "employees" as TabType, label: t("Employee Directory", "কর্মী ব্যবস্থাপনা"), icon: "👥" }] : []),
               ...(isAdmin ? [{ id: "permissions" as TabType, label: t("Custom Permissions", "অনুমতি তালিকা"), icon: "🛡️" }] : []),
               ...(isAdmin || hasPermission("bookings:read") || hasPermission("bookings:write")
@@ -1306,7 +1488,429 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                 </div>
               )}
 
-              {/* TAB 2: EMPLOYEES */}
+              {/* TAB: NURSE APPLICATIONS */}
+              {(isAdmin || hasPermission("nurses:read") || hasPermission("nurses:write")) && activeTab === "nurse-applications" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+                  {/* Header Title & Refresh */}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
+                    <div>
+                      <h1 style={{ fontSize: "24px", fontWeight: 800, margin: 0, color: "#042F2E" }}>
+                        {t("Nurse Application Review Desk", "নার্স আবেদন পর্যালোচনা ডেস্ক")}
+                      </h1>
+                      <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748B" }}>
+                        {t(
+                          "Verify BNMC licenses, academic qualifications, clinical experience, and review submitted credentials.",
+                          "নার্সদের বিএমএমসি লাইসেন্স, শিক্ষাগত যোগ্যতা, ক্লিনিক্যাল অভিজ্ঞতা ও সনদ যাচাই করে অনুমোদন দিন।",
+                        )}
+                      </p>
+                    </div>
+
+                    <button
+                      onClick={() => loadNurseApplications()}
+                      disabled={nurseAppsLoading}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        background: "#0D9488",
+                        color: "#ffffff",
+                        border: "none",
+                        padding: "9px 18px",
+                        borderRadius: "8px",
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        cursor: nurseAppsLoading ? "not-allowed" : "pointer",
+                        opacity: nurseAppsLoading ? 0.7 : 1,
+                        boxShadow: "0 1px 3px rgba(13,148,136,0.3)",
+                      }}
+                    >
+                      <span>🔄</span>
+                      <span>{nurseAppsLoading ? t("Refreshing...", "লোড হচ্ছে...") : t("Refresh Applications", "রিফ্রেশ করুন")}</span>
+                    </button>
+                  </div>
+
+                  {/* Summary Metric Cards */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px" }}>
+                    {[
+                      {
+                        title: t("Total Applicants", "মোট আবেদনকারী"),
+                        count: nurseApps.length,
+                        bg: "#F0FDFA",
+                        border: "#99F6E4",
+                        text: "#0F766E",
+                        icon: "📋",
+                      },
+                      {
+                        title: t("Pending Review", "পর্যালোচনার অপেক্ষায়"),
+                        count: nurseApps.filter((a) => a.status === "PENDING").length,
+                        bg: "#FFFBEB",
+                        border: "#FDE68A",
+                        text: "#B45309",
+                        icon: "⏳",
+                      },
+                      {
+                        title: t("Approved & Active", "অনুমোদিত ও সক্রিয়"),
+                        count: nurseApps.filter((a) => a.status === "APPROVED").length,
+                        bg: "#ECFDF5",
+                        border: "#A7F3D0",
+                        text: "#047857",
+                        icon: "✓",
+                      },
+                      {
+                        title: t("Revisions & Rejected", "সংশোধন ও বাতিল"),
+                        count: nurseApps.filter((a) => a.status === "REJECTED").length,
+                        bg: "#FEF2F2",
+                        border: "#FECACA",
+                        text: "#B91C1C",
+                        icon: "⚠️",
+                      },
+                    ].map((m, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          background: m.bg,
+                          border: `1px solid ${m.border}`,
+                          borderRadius: "12px",
+                          padding: "16px",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "14px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: "44px",
+                            height: "44px",
+                            borderRadius: "10px",
+                            background: "#ffffff",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            fontSize: "20px",
+                            boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+                          }}
+                        >
+                          {m.icon}
+                        </div>
+                        <div>
+                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>
+                            {m.title}
+                          </div>
+                          <div style={{ fontSize: "24px", fontWeight: 800, color: m.text }}>
+                            {m.count}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Filter & Search Toolbar */}
+                  <div
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #E2E8F0",
+                      borderRadius: "12px",
+                      padding: "14px 18px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "12px",
+                    }}
+                  >
+                    {/* Status Filter Pills */}
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      {[
+                        { id: "ALL" as const, label: t("All Applications", "সকল আবেদন") },
+                        { id: "PENDING" as const, label: t("Pending", "পেন্ডিং") },
+                        { id: "APPROVED" as const, label: t("Approved", "অনুমোদিত") },
+                        { id: "REJECTED" as const, label: t("Revision / Rejected", "সংশোধন / বাতিল") },
+                      ].map((f) => {
+                        const active = nurseAppFilter === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            onClick={() => handleNurseFilterChange(f.id)}
+                            style={{
+                              padding: "6px 14px",
+                              borderRadius: "20px",
+                              fontSize: "12.5px",
+                              fontWeight: active ? 800 : 600,
+                              background: active ? "#0D9488" : "#F1F5F9",
+                              color: active ? "#ffffff" : "#475569",
+                              border: "none",
+                              cursor: "pointer",
+                              transition: "all 0.15s",
+                            }}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Search Input */}
+                    <div style={{ position: "relative", minWidth: "260px" }}>
+                      <input
+                        type="text"
+                        placeholder={t("Search by name, phone, BNMC...", "নাম, ফোন, বা BNMC দিয়ে খুঁজুন...")}
+                        value={nurseAppSearch}
+                        onChange={(e) => setNurseAppSearch(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: "8px 12px 8px 34px",
+                          borderRadius: "8px",
+                          border: "1px solid #CBD5E1",
+                          fontSize: "13px",
+                          outline: "none",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                      <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "#94A3B8" }}>
+                        🔍
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Error Banner */}
+                  {nurseAppsError && (
+                    <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", padding: "12px 16px", borderRadius: "8px", fontSize: "13px" }}>
+                      ⚠️ {nurseAppsError}
+                    </div>
+                  )}
+
+                  {/* Applications Data Table */}
+                  <div
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #E2E8F0",
+                      borderRadius: "12px",
+                      overflow: "hidden",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+                    }}
+                  >
+                    {nurseAppsLoading ? (
+                      <div style={{ padding: "48px 20px", textAlign: "center", color: "#64748B" }}>
+                        <div style={{ fontSize: "28px", marginBottom: "8px" }}>⏳</div>
+                        <div style={{ fontSize: "14px", fontWeight: 600 }}>{t("Loading nurse applications...", "আবেদন তালিকা লোড হচ্ছে...")}</div>
+                      </div>
+                    ) : (() => {
+                      const filteredList = nurseApps.filter((app) => {
+                        if (!nurseAppSearch.trim()) return true;
+                        const term = nurseAppSearch.toLowerCase();
+                        return (
+                          (app.uniqueId && app.uniqueId.toLowerCase().includes(term)) ||
+                          (app.fullName && app.fullName.toLowerCase().includes(term)) ||
+                          (app.phone && app.phone.includes(term)) ||
+                          (app.email && app.email.toLowerCase().includes(term)) ||
+                          (app.bnmcRegistrationNumber && app.bnmcRegistrationNumber.toLowerCase().includes(term)) ||
+                          (app.bnmcRegistrationCategory && app.bnmcRegistrationCategory.toLowerCase().includes(term))
+                        );
+                      });
+
+                      if (filteredList.length === 0) {
+                        return (
+                          <div style={{ padding: "48px 20px", textAlign: "center", color: "#64748B" }}>
+                            <div style={{ fontSize: "32px", marginBottom: "8px" }}>📋</div>
+                            <div style={{ fontSize: "15px", fontWeight: 700, color: "#1E293B" }}>
+                              {t("No nurse applications found", "কোন নার্স আবেদন পাওয়া যায়নি")}
+                            </div>
+                            <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#94A3B8" }}>
+                              {nurseAppSearch
+                                ? t("Try adjusting your search criteria.", "অন্য তথ্য দিয়ে অনুসন্ধান করার চেষ্টা করুন।")
+                                : t("New nurse applications will appear here when submitted.", "নতুন নার্স আবেদন জমা হলে এখানে তালিকাভুক্ত হবে।")}
+                            </p>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div style={{ overflowX: "auto" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
+                            <thead>
+                              <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontWeight: 700 }}>
+                                <th style={{ padding: "12px 16px" }}>{t("Applicant", "আবেদনকারী")}</th>
+                                <th style={{ padding: "12px 16px" }}>{t("Age / Gender", "বয়স / লিঙ্গ")}</th>
+                                <th style={{ padding: "12px 16px" }}>{t("BNMC License", "BNMC লাইসেন্স")}</th>
+                                <th style={{ padding: "12px 16px" }}>{t("Education", "শিক্ষা")}</th>
+                                <th style={{ padding: "12px 16px" }}>{t("Submitted", "জমা দেওয়ার তারিখ")}</th>
+                                <th style={{ padding: "12px 16px" }}>{t("Status", "স্ট্যাটাস")}</th>
+                                <th style={{ padding: "12px 16px", textAlign: "right" }}>{t("Action", "অ্যাকশন")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {filteredList.map((app) => {
+                                const computedAge = app.dateOfBirth ? calculateAgeFromDob(app.dateOfBirth) : app.age;
+                                const isRevReq = app.status === "REJECTED" && (app.adminNotes || "").includes("[REVISION REQUESTED]");
+                                const isFinalRej = app.status === "REJECTED" && (app.adminNotes || "").includes("[APPLICATION REJECTED]");
+
+                                return (
+                                  <tr
+                                    key={app.id}
+                                    style={{
+                                      borderBottom: "1px solid #F1F5F9",
+                                      transition: "background 0.15s",
+                                    }}
+                                    onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.background = "#F8FAFC")}
+                                    onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.background = "transparent")}
+                                  >
+                                    {/* Applicant Details */}
+                                    <td style={{ padding: "12px 16px" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                                        <div
+                                          style={{
+                                            width: "38px",
+                                            height: "38px",
+                                            borderRadius: "50%",
+                                            background: "#0D9488",
+                                            color: "#ffffff",
+                                            display: "flex",
+                                            alignItems: "center",
+                                            justifyContent: "center",
+                                            fontWeight: 700,
+                                            fontSize: "14px",
+                                            overflow: "hidden",
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {app.photoUrl && app.photoUrl.startsWith("data:image/") ? (
+                                            <img src={app.photoUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                          ) : (
+                                            app.fullName ? app.fullName.charAt(0).toUpperCase() : "N"
+                                          )}
+                                        </div>
+                                        <div>
+                                          <div style={{ fontWeight: 700, color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                                            <span>{app.fullName || t("Unnamed Applicant", "নাম প্রকাশে অনিচ্ছুক")}</span>
+                                            {app.uniqueId && (
+                                              <span
+                                                style={{
+                                                  fontSize: "11px",
+                                                  fontWeight: 700,
+                                                  fontFamily: "monospace",
+                                                  color: "#0F766E",
+                                                  background: "#CCFBF1",
+                                                  padding: "1px 6px",
+                                                  borderRadius: "4px",
+                                                }}
+                                              >
+                                                {app.uniqueId}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div style={{ fontSize: "11.5px", color: "#64748B" }}>
+                                            📞 {app.phone}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </td>
+
+                                    {/* Age & Gender */}
+                                    <td style={{ padding: "12px 16px", color: "#334155" }}>
+                                      <div>{computedAge ? `${computedAge} yrs` : "N/A"}</div>
+                                      <div style={{ fontSize: "11px", color: "#64748B", textTransform: "capitalize" }}>
+                                        {app.gender || "-"}
+                                        {app.bloodGroup ? ` • ${app.bloodGroup}` : ""}
+                                      </div>
+                                    </td>
+
+                                    {/* BNMC Info */}
+                                    <td style={{ padding: "12px 16px" }}>
+                                      {app.bnmcRegistrationNumber ? (
+                                        <div>
+                                          <span style={{ fontWeight: 700, color: "#0F766E", background: "#F0FDFA", border: "1px solid #99F6E4", padding: "2px 6px", borderRadius: "4px", fontSize: "11px" }}>
+                                            {app.bnmcRegistrationNumber}
+                                          </span>
+                                          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
+                                            {app.bnmcRegistrationCategory || t("Registered Nurse", "নিবন্ধিত নার্স")}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <span style={{ color: "#94A3B8", fontStyle: "italic", fontSize: "12px" }}>
+                                          {t("Not provided", "প্রদান করা হয়নি")}
+                                        </span>
+                                      )}
+                                    </td>
+
+                                    {/* Education */}
+                                    <td style={{ padding: "12px 16px", color: "#334155" }}>
+                                      <div style={{ fontWeight: 600, maxWidth: "180px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                        {app.education || (app.educations && app.educations[0]?.degreeName) || "-"}
+                                      </div>
+                                      <div style={{ fontSize: "11px", color: "#64748B" }}>
+                                        {app.educations && app.educations.length > 1 ? `+${app.educations.length - 1} other degree(s)` : ""}
+                                      </div>
+                                    </td>
+
+                                    {/* Submission Date */}
+                                    <td style={{ padding: "12px 16px", color: "#64748B", fontSize: "12px" }}>
+                                      {app.createdAt ? new Date(app.createdAt).toLocaleDateString() : "-"}
+                                    </td>
+
+                                    {/* Status Badge */}
+                                    <td style={{ padding: "12px 16px" }}>
+                                      {app.status === "APPROVED" && (
+                                        <span style={{ background: "#ECFDF5", color: "#065F46", border: "1px solid #A7F3D0", padding: "3px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: 800 }}>
+                                          ✓ {t("Approved", "অনুমোদিত")}
+                                        </span>
+                                      )}
+                                      {app.status === "PENDING" && (
+                                        <span style={{ background: "#FFFBEB", color: "#92400E", border: "1px solid #FDE68A", padding: "3px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: 800 }}>
+                                          ⏳ {t("Pending Review", "পর্যালোচনা অপেক্ষায়")}
+                                        </span>
+                                      )}
+                                      {app.status === "REJECTED" && isRevReq && (
+                                        <span style={{ background: "#FFF7ED", color: "#C2410C", border: "1px solid #FFEDD5", padding: "3px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: 800 }}>
+                                          ⚠️ {t("Revision Req.", "সংশোধন অনুরোধ")}
+                                        </span>
+                                      )}
+                                      {app.status === "REJECTED" && (isFinalRej || !isRevReq) && (
+                                        <span style={{ background: "#FEF2F2", color: "#991B1B", border: "1px solid #FECACA", padding: "3px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: 800 }}>
+                                          ✕ {t("Rejected", "বাতিল")}
+                                        </span>
+                                      )}
+                                    </td>
+
+                                    {/* Action Button */}
+                                    <td style={{ padding: "12px 16px", textAlign: "right" }}>
+                                      <button
+                                        onClick={() => {
+                                          setSelectedApp(app);
+                                          setAppModalTab("profile");
+                                          setReviewActionError(null);
+                                        }}
+                                        style={{
+                                          background: "#0D9488",
+                                          color: "#ffffff",
+                                          border: "none",
+                                          padding: "6px 14px",
+                                          borderRadius: "6px",
+                                          fontSize: "12px",
+                                          fontWeight: 700,
+                                          cursor: "pointer",
+                                          boxShadow: "0 1px 2px rgba(13,148,136,0.25)",
+                                        }}
+                                      >
+                                        {t("Review Application →", "পর্যালোচনা করুন →")}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: SERVICE MANAGEMENT & PRICING */}
+              {isAdmin && activeTab === "services" && (
+                <ServiceManagementTab currentUser={currentUser} lang={lang} />
+              )}
+
               {isAdmin && activeTab === "employees" && (
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "20px" }}>
@@ -2173,6 +2777,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
                     <thead>
                       <tr style={{ background: "#f8fafc", textAlign: "left", color: "#475569", borderBottom: "1px solid #e2e8f0" }}>
+                        <th style={{ padding: "12px 16px" }}>{t("Apon Bond ID", "আপন বন্ড আইডি")}</th>
                         <th style={{ padding: "12px 16px" }}>{t("Full Name", "নাম")}</th>
                         <th style={{ padding: "12px 16px" }}>{t("Phone Number", "মোবাইল")}</th>
                         <th style={{ padding: "12px 16px" }}>{t("Email Address", "ইমেল")}</th>
@@ -2183,6 +2788,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                     <tbody>
                       {filteredUsers.map((u) => (
                         <tr key={u.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                          <td style={{ padding: "12px 16px", fontFamily: "monospace", fontWeight: 700, color: "#0F766E" }}>
+                            {u.uniqueId ? (
+                              <span style={{ background: "#CCFBF1", padding: "2px 8px", borderRadius: "6px", fontSize: "12px" }}>
+                                {u.uniqueId}
+                              </span>
+                            ) : (
+                              <span style={{ color: "#94a3b8" }}>-</span>
+                            )}
+                          </td>
                           <td style={{ padding: "12px 16px", fontWeight: 700, color: "#0f172a" }}>{u.fullName}</td>
                           <td style={{ padding: "12px 16px", fontWeight: 600 }}>{u.phone}</td>
                           <td style={{ padding: "12px 16px", color: "#64748b" }}>{u.email || "-"}</td>
@@ -3509,6 +4123,1190 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                 }}
               >
                 {t("Close", "বন্ধ করুন")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* NURSE APPLICATION DETAILS & REVIEW MODAL                       */}
+      {/* ============================================================== */}
+      {selectedApp && (
+        <div
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: "rgba(15, 23, 42, 0.65)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "14px",
+              width: "95%",
+              maxWidth: "980px",
+              maxHeight: "92vh",
+              display: "flex",
+              flexDirection: "column",
+              boxShadow: "0 20px 25px -5px rgba(0,0,0,0.2)",
+              overflow: "hidden",
+            }}
+          >
+            {/* Modal Sticky Header */}
+            <div
+              style={{
+                padding: "18px 24px",
+                background: "linear-gradient(135deg, #042F2E 0%, #064E3B 100%)",
+                color: "#ffffff",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+                <div
+                  style={{
+                    width: "48px",
+                    height: "48px",
+                    borderRadius: "50%",
+                    background: "#14B8A6",
+                    color: "#042F2E",
+                    fontWeight: 800,
+                    fontSize: "18px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    overflow: "hidden",
+                    border: "2px solid #5EEAD4",
+                    flexShrink: 0,
+                  }}
+                >
+                  {selectedApp.photoUrl && selectedApp.photoUrl.startsWith("data:image/") ? (
+                    <img src={selectedApp.photoUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  ) : (
+                    selectedApp.fullName ? selectedApp.fullName.charAt(0).toUpperCase() : "N"
+                  )}
+                </div>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <h2 style={{ margin: 0, fontSize: "20px", fontWeight: 800, color: "#ffffff" }}>
+                      {selectedApp.fullName || t("Nurse Applicant", "নার্স আবেদনকারী")}
+                    </h2>
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "10px",
+                        fontSize: "11px",
+                        fontWeight: 800,
+                        background:
+                          selectedApp.status === "APPROVED"
+                            ? "#10B981"
+                            : selectedApp.status === "REJECTED"
+                            ? "#EF4444"
+                            : "#F59E0B",
+                        color: selectedApp.status === "APPROVED" ? "#042F2E" : "#ffffff",
+                      }}
+                    >
+                      {selectedApp.status === "APPROVED" && "✓ APPROVED"}
+                      {selectedApp.status === "PENDING" && "⏳ PENDING REVIEW"}
+                      {selectedApp.status === "REJECTED" && (
+                        (selectedApp.adminNotes || "").includes("[REVISION REQUESTED]") ? "⚠️ REVISION REQUESTED" : "✕ REJECTED"
+                      )}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "12px", color: "#CCFBF1", marginTop: "4px" }}>
+                    📞 {selectedApp.phone} {selectedApp.email ? `• ✉️ ${selectedApp.email}` : ""}
+                    {selectedApp.createdAt ? ` • 📅 ${t("Submitted: ", "জমা: ")}${new Date(selectedApp.createdAt).toLocaleDateString()}` : ""}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setSelectedApp(null)}
+                style={{
+                  background: "rgba(255,255,255,0.15)",
+                  border: "none",
+                  color: "#ffffff",
+                  fontSize: "18px",
+                  fontWeight: 700,
+                  width: "34px",
+                  height: "34px",
+                  borderRadius: "50%",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Modal Internal Navigation Tabs */}
+            <div
+              style={{
+                display: "flex",
+                gap: "4px",
+                padding: "8px 24px 0",
+                background: "#F8FAFC",
+                borderBottom: "1px solid #E2E8F0",
+                overflowX: "auto",
+              }}
+            >
+              {[
+                { id: "profile" as const, label: t("Personal & Contact", "ব্যক্তিগত ও যোগাযোগ") },
+                { id: "qualifications" as const, label: t("Education & BNMC", "শিক্ষা ও লাইসেন্স") },
+                { id: "experience" as const, label: t("Experience & Skills", "অভিজ্ঞতা ও দক্ষতা") },
+                { id: "documents" as const, label: `${t("Documents", "নথিপত্র")} (${selectedApp.documents?.length || 0})` },
+                { id: "history" as const, label: t("Review History", "পর্যালোচনা হিস্ট্রি") },
+              ].map((tab) => {
+                const active = appModalTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setAppModalTab(tab.id)}
+                    style={{
+                      padding: "10px 16px",
+                      border: "none",
+                      background: "transparent",
+                      borderBottom: active ? "3px solid #0D9488" : "3px solid transparent",
+                      color: active ? "#0D9488" : "#64748B",
+                      fontWeight: active ? 800 : 600,
+                      fontSize: "13px",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Modal Content Scroll Area */}
+            <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px", background: "#ffffff" }}>
+              {/* TAB 1: PERSONAL & CONTACT */}
+              {appModalTab === "profile" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "14px" }}>
+                    {/* Basic Demographics */}
+                    <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#0F766E", textTransform: "uppercase", marginBottom: "12px" }}>
+                        👤 {t("Demographics & Identity", "ব্যক্তিগত পরিচিতি")}
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "13px" }}>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Father's Name", "পিতার নাম")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.fatherName || "-"}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Mother's Name", "মাতার নাম")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.motherName || "-"}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Date of Birth", "জন্ম তারিখ")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.dateOfBirth || "-"}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Age", "বয়স")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B" }}>
+                            {selectedApp.dateOfBirth ? `${calculateAgeFromDob(selectedApp.dateOfBirth)} yrs` : `${selectedApp.age} yrs`}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Gender", "লিঙ্গ")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B", textTransform: "capitalize" }}>{selectedApp.gender || "-"}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Blood Group", "রক্তের গ্রুপ")}</div>
+                          <div style={{ fontWeight: 600, color: "#B91C1C" }}>{selectedApp.bloodGroup || "-"}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Nationality", "জাতীয়তা")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.nationality || "Bangladeshi"}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Secondary Phone", "বিকল্প ফোন")}</div>
+                          <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.secondaryPhone || "-"}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Emergency Contact */}
+                    <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#B45309", textTransform: "uppercase", marginBottom: "12px" }}>
+                        🚨 {t("Emergency Contact", "জরুরি যোগাযোগ")}
+                      </div>
+                      {selectedApp.emergencyContact ? (
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "13px" }}>
+                          <div>
+                            <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Contact Person", "যোগাযোগের ব্যক্তি")}</div>
+                            <div style={{ fontWeight: 700, color: "#1E293B" }}>{selectedApp.emergencyContact.contactPersonName || "-"}</div>
+                          </div>
+                          <div>
+                            <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Relationship", "সম্পর্ক")}</div>
+                            <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.emergencyContact.relationship || "-"}</div>
+                          </div>
+                          <div>
+                            <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Primary Emergency Phone", "প্রধান জরুরি ফোন")}</div>
+                            <div style={{ fontWeight: 700, color: "#0F766E" }}>{selectedApp.emergencyContact.primaryEmergencyPhone || "-"}</div>
+                          </div>
+                          <div>
+                            <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Secondary Phone", "বিকল্প ফোন")}</div>
+                            <div style={{ fontWeight: 600, color: "#1E293B" }}>{selectedApp.emergencyContact.secondaryEmergencyPhone || "-"}</div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ color: "#94A3B8", fontStyle: "italic", fontSize: "12px" }}>
+                          {t("No emergency contact details provided.", "কোন জরুরি যোগাযোগের তথ্য নেই।")}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Address Section */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "14px" }}>
+                    {/* Present Address */}
+                    <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", textTransform: "uppercase", marginBottom: "10px" }}>
+                        📍 {t("Present Address", "বর্তমান ঠিকানা")}
+                      </div>
+                      {selectedApp.presentAddress ? (
+                        <div style={{ fontSize: "13px", color: "#334155", lineHeight: "1.6" }}>
+                          <div><strong>{t("House/Road: ", "বাড়ি/রোড: ")}</strong>{selectedApp.presentAddress.houseRoad || "-"}</div>
+                          <div><strong>{t("Village/Area: ", "গ্রাম/এলাকা: ")}</strong>{selectedApp.presentAddress.villageArea || "-"}</div>
+                          <div><strong>{t("Post Office: ", "ডাকঘর: ")}</strong>{selectedApp.presentAddress.postOffice || "-"} (Post Code: {selectedApp.presentAddress.postCode || "-"})</div>
+                          <div><strong>{t("District & Division: ", "জেলা ও বিভাগ: ")}</strong>{selectedApp.presentAddress.district || "-"}, {selectedApp.presentAddress.division || "-"}</div>
+                        </div>
+                      ) : (
+                        <div style={{ color: "#94A3B8", fontStyle: "italic", fontSize: "12px" }}>{t("Not provided", "প্রদান করা হয়নি")}</div>
+                      )}
+                    </div>
+
+                    {/* Permanent Address */}
+                    <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", textTransform: "uppercase", marginBottom: "10px" }}>
+                        🏡 {t("Permanent Address", "স্থায়ী ঠিকানা")}
+                      </div>
+                      {selectedApp.permanentAddress ? (
+                        <div style={{ fontSize: "13px", color: "#334155", lineHeight: "1.6" }}>
+                          <div><strong>{t("House/Road: ", "বাড়ি/রোড: ")}</strong>{selectedApp.permanentAddress.houseRoad || "-"}</div>
+                          <div><strong>{t("Village/Area: ", "গ্রাম/এলাকা: ")}</strong>{selectedApp.permanentAddress.villageArea || "-"}</div>
+                          <div><strong>{t("Post Office: ", "ডাকঘর: ")}</strong>{selectedApp.permanentAddress.postOffice || "-"} (Post Code: {selectedApp.permanentAddress.postCode || "-"})</div>
+                          <div><strong>{t("District & Division: ", "জেলা ও বিভাগ: ")}</strong>{selectedApp.permanentAddress.district || "-"}, {selectedApp.permanentAddress.division || "-"}</div>
+                        </div>
+                      ) : (
+                        <div style={{ color: "#94A3B8", fontStyle: "italic", fontSize: "12px" }}>{t("Not provided", "প্রদান করা হয়নি")}</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: EDUCATION & BNMC */}
+              {appModalTab === "qualifications" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  {/* BNMC Licensing Banner */}
+                  <div style={{ background: "#F0FDFA", border: "1px solid #99F6E4", borderRadius: "10px", padding: "16px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#0F766E", textTransform: "uppercase", marginBottom: "10px" }}>
+                      🛡️ {t("BNMC Nursing Council Registration", "বাংলাদেশ নার্সিং ও মিডওয়াইফারি কাউন্সিল লাইসেন্স")}
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px", fontSize: "13px" }}>
+                      <div>
+                        <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Registration Number", "রেজিস্ট্রেশন নম্বর")}</div>
+                        <div style={{ fontWeight: 800, color: "#0D9488", fontSize: "15px" }}>
+                          {selectedApp.bnmcRegistrationNumber || t("Not Provided", "প্রদান করা হয়নি")}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: "#64748B", fontSize: "11px" }}>{t("Registration Category", "রেজিস্ট্রেশন ক্যাটাগরি")}</div>
+                        <div style={{ fontWeight: 600, color: "#1E293B" }}>
+                          {selectedApp.bnmcRegistrationCategory || "-"}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: "#64748B", fontSize: "11px" }}>{t("License Expiry Date", "লাইসেন্স মেয়াদ উত্তীর্ণের তারিখ")}</div>
+                        <div style={{ fontWeight: 600, color: "#1E293B" }}>
+                          {selectedApp.licenseExpiryDate || "-"}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Educational Qualifications List */}
+                  <div style={{ background: "#ffffff", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", textTransform: "uppercase", marginBottom: "12px" }}>
+                      🎓 {t("Educational Qualifications", "শিক্ষাগত যোগ্যতা ও ডিগ্রি")}
+                    </div>
+                    {selectedApp.educations && selectedApp.educations.length > 0 ? (
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                        <thead>
+                          <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#64748B", fontWeight: 700 }}>
+                            <th style={{ padding: "8px 12px", textAlign: "left" }}>{t("Degree", "ডিগ্রি")}</th>
+                            <th style={{ padding: "8px 12px", textAlign: "left" }}>{t("Institute", "প্রতিষ্ঠান")}</th>
+                            <th style={{ padding: "8px 12px", textAlign: "center" }}>{t("Passing Year", "পাসের সাল")}</th>
+                            <th style={{ padding: "8px 12px", textAlign: "center" }}>{t("Grade/Result", "ফলাফল")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedApp.educations.map((edu, idx) => (
+                            <tr key={idx} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                              <td style={{ padding: "10px 12px", fontWeight: 700, color: "#0F172A" }}>
+                                {edu.degreeName}
+                                {edu.isHighest && (
+                                  <span style={{ marginLeft: "8px", background: "#DCFCE7", color: "#15803D", fontSize: "10px", padding: "2px 6px", borderRadius: "10px" }}>
+                                    Highest
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ padding: "10px 12px", color: "#334155" }}>{edu.instituteName}</td>
+                              <td style={{ padding: "10px 12px", textAlign: "center", color: "#64748B" }}>{edu.passingYear}</td>
+                              <td style={{ padding: "10px 12px", textAlign: "center", color: "#0D9488", fontWeight: 600 }}>{edu.resultGrade || "-"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <div style={{ color: "#64748B", fontSize: "13px" }}>
+                        <strong>{t("Primary Education Summary: ", "মূল শিক্ষা: ")}</strong>
+                        {selectedApp.education || t("None entered", "তথ্য নেই")}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: EXPERIENCE & SKILLS */}
+              {appModalTab === "experience" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  {/* Work Experience */}
+                  <div style={{ background: "#ffffff", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", textTransform: "uppercase", marginBottom: "12px" }}>
+                      🏥 {t("Clinical Work Experience", "ক্লিনিক্যাল চাকরির অভিজ্ঞতা")}
+                    </div>
+                    {selectedApp.experiences && selectedApp.experiences.length > 0 ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                        {selectedApp.experiences.map((exp, idx) => (
+                          <div key={idx} style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "8px", padding: "12px 14px", fontSize: "13px" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap" }}>
+                              <div>
+                                <strong style={{ color: "#0F172A", fontSize: "14px" }}>{exp.designation}</strong>
+                                <div style={{ color: "#0D9488", fontWeight: 600 }}>
+                                  {exp.organizationName} {exp.department ? `(${exp.department})` : ""}
+                                </div>
+                              </div>
+                              <span style={{ fontSize: "11.5px", color: "#64748B", background: "#E2E8F0", padding: "2px 8px", borderRadius: "10px" }}>
+                                {exp.startDate ? String(exp.startDate).slice(0, 10) : "-"} {t("to", "থেকে")}{" "}
+                                {exp.isCurrent ? t("Present (Active)", "বর্তমান") : (exp.endDate ? String(exp.endDate).slice(0, 10) : "-")}
+                              </span>
+                            </div>
+                            {exp.responsibilities && (
+                              <div style={{ marginTop: "6px", color: "#475569", fontSize: "12.5px" }}>
+                                {exp.responsibilities}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ color: "#64748B", fontSize: "13px" }}>
+                        <strong>{t("Experience Summary: ", "অভিজ্ঞতা: ")}</strong>
+                        {selectedApp.experience || t("None entered", "তথ্য নেই")}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Skills & Trainings */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "14px" }}>
+                    <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#0F766E", textTransform: "uppercase", marginBottom: "10px" }}>
+                        💉 {t("Clinical Skills", "ক্লিনিক্যাল দক্ষতা")}
+                      </div>
+                      {selectedApp.clinicalSkills && selectedApp.clinicalSkills.length > 0 ? (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                          {selectedApp.clinicalSkills.map((sk, idx) => (
+                            <span key={idx} style={{ background: "#CCFBF1", color: "#0F766E", border: "1px solid #99F6E4", padding: "3px 8px", borderRadius: "12px", fontSize: "11.5px", fontWeight: 600 }}>
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ color: "#94A3B8", fontStyle: "italic", fontSize: "12px" }}>{t("No skills listed", "কোন দক্ষতা তালিকাভুক্ত নেই")}</div>
+                      )}
+                    </div>
+
+                    <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#0369A1", textTransform: "uppercase", marginBottom: "10px" }}>
+                        📜 {t("Specialized Trainings", "বিশেষায়িত প্রশিক্ষণ")}
+                      </div>
+                      {selectedApp.specializedTrainings && selectedApp.specializedTrainings.length > 0 ? (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                          {selectedApp.specializedTrainings.map((tr, idx) => (
+                            <span key={idx} style={{ background: "#E0F2FE", color: "#0369A1", border: "1px solid #BAE6FD", padding: "3px 8px", borderRadius: "12px", fontSize: "11.5px", fontWeight: 600 }}>
+                              {tr}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ color: "#94A3B8", fontStyle: "italic", fontSize: "12px" }}>{t("No trainings listed", "কোন প্রশিক্ষণ নেই")}</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: VERIFIED DOCUMENTS */}
+              {appModalTab === "documents" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  <div style={{ fontSize: "13px", color: "#64748B" }}>
+                    🔒 {t(
+                      "These documents are securely stored in private disk storage. Previews and downloads are authenticated with administrative permissions.",
+                      "এই নথিপত্রগুলো এনক্রিপ্টেড প্রাইভেট স্টোরেজে সংরক্ষিত। অনুমোদন যাচাই করে ডাউনলোড ও প্রিভিউ দেখানো হচ্ছে।",
+                    )}
+                  </div>
+
+                  {docError && (
+                    <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", padding: "10px 14px", borderRadius: "8px", fontSize: "13px" }}>
+                      ⚠️ {docError}
+                    </div>
+                  )}
+
+                  {selectedApp.documents && selectedApp.documents.length > 0 ? (
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "12px" }}>
+                      {selectedApp.documents.map((doc) => {
+                        const isPdf = doc.mimeType === "application/pdf" || doc.originalFilename.toLowerCase().endsWith(".pdf");
+                        const isImg = doc.mimeType.startsWith("image/") || /\.(jpg|jpeg|png)$/i.test(doc.originalFilename);
+                        const sizeKb = (doc.fileSizeBytes / 1024).toFixed(1);
+                        const isLoadingThis = docLoadingId === doc.id;
+
+                        const categoryLabels: Record<string, string> = {
+                          PROFILE_PHOTO: t("Profile Photo", "প্রোফাইল ছবি"),
+                          NID_FRONT: t("NID Front Side", "জাতীয় পরিচয়পত্র (সামনে)"),
+                          NID_BACK: t("NID Back Side", "জাতীয় পরিচয়পত্র (পেছনে)"),
+                          NURSING_REGISTRATION: t("BNMC Certificate", "নার্সিং কাউন্সিল সনদ"),
+                          EDUCATIONAL_CERTIFICATE: t("Educational Certificate", "শিক্ষাগত সনদপত্র"),
+                          TRAINING_CERTIFICATE: t("Training Certificate", "প্রশিক্ষণ সনদ"),
+                          EXPERIENCE_CERTIFICATE: t("Experience Certificate", "অভিজ্ঞতা সনদ"),
+                          OTHER_DOCUMENT: t("Other Supporting Document", "অন্যান্য সনদ"),
+                        };
+
+                        return (
+                          <div
+                            key={doc.id}
+                            style={{
+                              background: "#F8FAFC",
+                              border: "1px solid #E2E8F0",
+                              borderRadius: "10px",
+                              padding: "14px",
+                              display: "flex",
+                              flexDirection: "column",
+                              justifyContent: "space-between",
+                              gap: "10px",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "flex-start", gap: "10px" }}>
+                              <div
+                                style={{
+                                  width: "36px",
+                                  height: "36px",
+                                  borderRadius: "8px",
+                                  background: isPdf ? "#FEE2E2" : "#E0F2FE",
+                                  color: isPdf ? "#DC2626" : "#0284C7",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  fontSize: "18px",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {isPdf ? "📄" : "🖼️"}
+                              </div>
+                              <div style={{ overflow: "hidden" }}>
+                                <div style={{ fontSize: "11px", fontWeight: 700, color: "#0F766E", textTransform: "uppercase" }}>
+                                  {categoryLabels[doc.documentCategory] || doc.documentCategory}
+                                </div>
+                                <div
+                                  style={{
+                                    fontWeight: 600,
+                                    fontSize: "13px",
+                                    color: "#1E293B",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={doc.originalFilename}
+                                >
+                                  {doc.originalFilename}
+                                </div>
+                                <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
+                                  {sizeKb} KB • {doc.mimeType}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Document Actions */}
+                            <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+                              <button
+                                onClick={() => handlePreviewDocument(doc)}
+                                disabled={isLoadingThis}
+                                style={{
+                                  flex: 1,
+                                  background: "#0D9488",
+                                  color: "#ffffff",
+                                  border: "none",
+                                  padding: "7px 12px",
+                                  borderRadius: "6px",
+                                  fontSize: "12px",
+                                  fontWeight: 700,
+                                  cursor: isLoadingThis ? "not-allowed" : "pointer",
+                                  opacity: isLoadingThis ? 0.7 : 1,
+                                }}
+                              >
+                                {isLoadingThis ? "⏳ ..." : `👁️ ${t("Preview", "দেখুন")}`}
+                              </button>
+                              <button
+                                onClick={() => handleDownloadDocument(doc)}
+                                disabled={isLoadingThis}
+                                style={{
+                                  background: "#ffffff",
+                                  color: "#334155",
+                                  border: "1px solid #CBD5E1",
+                                  padding: "7px 12px",
+                                  borderRadius: "6px",
+                                  fontSize: "12px",
+                                  fontWeight: 700,
+                                  cursor: isLoadingThis ? "not-allowed" : "pointer",
+                                }}
+                                title={t("Download document", "ডাউনলোড করুন")}
+                              >
+                                ⬇️
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div style={{ padding: "32px", textAlign: "center", color: "#94A3B8", fontStyle: "italic", background: "#F8FAFC", borderRadius: "10px" }}>
+                      {t("No document certificates have been uploaded yet.", "এখনও কোন সনদ বা নথিপত্র আপলোড করা হয়নি।")}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 5: REVIEW HISTORY & LOGS */}
+              {appModalTab === "history" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  {/* Current Active Decision */}
+                  <div
+                    style={{
+                      background:
+                        selectedApp.status === "APPROVED"
+                          ? "#F0FDF4"
+                          : selectedApp.status === "REJECTED"
+                          ? "#FEF2F2"
+                          : "#FFFBEB",
+                      border: `1px solid ${
+                        selectedApp.status === "APPROVED"
+                          ? "#BBF7D0"
+                          : selectedApp.status === "REJECTED"
+                          ? "#FECACA"
+                          : "#FDE68A"
+                      }`,
+                      borderRadius: "10px",
+                      padding: "16px",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: 800,
+                        color:
+                          selectedApp.status === "APPROVED"
+                            ? "#15803D"
+                            : selectedApp.status === "REJECTED"
+                            ? "#991B1B"
+                            : "#B45309",
+                        textTransform: "uppercase",
+                        marginBottom: "6px",
+                      }}
+                    >
+                      {selectedApp.status === "APPROVED" && `✓ ${t("Approved Status Active", "অনুমোদিত ও সক্রিয়")}`}
+                      {selectedApp.status === "PENDING" && `⏳ ${t("Awaiting Initial Review", "পর্যালোচনার অপেক্ষায়")}`}
+                      {selectedApp.status === "REJECTED" && (
+                        (selectedApp.adminNotes || "").includes("[REVISION REQUESTED]")
+                          ? `⚠️ ${t("Revision Requested from Applicant", "সংশোধনের নির্দেশ পাঠানো হয়েছে")}`
+                          : `✕ ${t("Application Formally Rejected", "আবেদন বাতিল করা হয়েছে")}`
+                      )}
+                    </div>
+                    {selectedApp.adminNotes && (
+                      <div style={{ fontSize: "13px", color: "#1E293B", marginTop: "6px" }}>
+                        <strong>{t("Latest Review Notes: ", "সর্বশেষ পর্যালোচনা মন্তব্য: ")}</strong>
+                        <div style={{ background: "#ffffff", padding: "10px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", marginTop: "4px" }}>
+                          {selectedApp.adminNotes}
+                        </div>
+                      </div>
+                    )}
+                    {selectedApp.reviewedAt && (
+                      <div style={{ fontSize: "11.5px", color: "#64748B", marginTop: "8px" }}>
+                        {t("Decision Date: ", "সিদ্ধান্তের তারিখ: ")}
+                        {new Date(selectedApp.reviewedAt).toLocaleString()}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Historical Activity Logs for this Nurse Application */}
+                  <div style={{ background: "#ffffff", border: "1px solid #E2E8F0", borderRadius: "10px", padding: "16px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", textTransform: "uppercase", marginBottom: "12px" }}>
+                      📝 {t("Application Audit Trail", "আবেদনের পূর্ণাঙ্গ ইতিহাস")}
+                    </div>
+                    {(() => {
+                      const appLogs = logs.filter(
+                        (l) => l.targetType === "NURSE_APPLICATION" && l.targetId === selectedApp.id,
+                      );
+                      if (appLogs.length === 0) {
+                        return (
+                          <div style={{ color: "#94A3B8", fontSize: "12.5px", fontStyle: "italic" }}>
+                            {t("No historical review actions recorded yet.", "পূর্বে কোন রিভিউ ইতিহাস নেই।")}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                          {appLogs.map((item) => (
+                            <div
+                              key={item.id}
+                              style={{
+                                background: "#F8FAFC",
+                                border: "1px solid #E2E8F0",
+                                borderRadius: "8px",
+                                padding: "10px 14px",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: "8px",
+                              }}
+                            >
+                              <div>
+                                <span
+                                  style={{
+                                    fontSize: "11px",
+                                    fontWeight: 800,
+                                    padding: "2px 6px",
+                                    borderRadius: "4px",
+                                    background:
+                                      item.action === "NURSE_APPLICATION_APPROVED"
+                                        ? "#DCFCE7"
+                                        : item.action === "NURSE_APPLICATION_RESUBMITTED"
+                                        ? "#E0F2FE"
+                                        : "#FEE2E2",
+                                    color:
+                                      item.action === "NURSE_APPLICATION_APPROVED"
+                                        ? "#15803D"
+                                        : item.action === "NURSE_APPLICATION_RESUBMITTED"
+                                        ? "#0369A1"
+                                        : "#991B1B",
+                                  }}
+                                >
+                                  {item.action}
+                                </span>
+                                <span style={{ marginLeft: "8px", fontSize: "12.5px", fontWeight: 600, color: "#0F172A" }}>
+                                  {item.actorName}
+                                </span>
+                                {item.details?.adminNotes && (
+                                  <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px" }}>
+                                    "{item.details.adminNotes}"
+                                  </div>
+                                )}
+                              </div>
+                              <span style={{ fontSize: "11px", color: "#94A3B8" }}>
+                                {new Date(item.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Bottom Decision / Action Bar */}
+            <div
+              style={{
+                padding: "14px 24px",
+                borderTop: "1px solid #E2E8F0",
+                background: "#F8FAFC",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+              }}
+            >
+              <div>
+                {!canWriteNurses ? (
+                  <span style={{ fontSize: "12px", color: "#64748B", fontWeight: 600 }}>
+                    🔒 {t("Read-only access. Decision actions require nurses:write permission.", "শুধুমাত্র দর্শনযোগ্য।")}
+                  </span>
+                ) : (
+                  <span style={{ fontSize: "12px", color: "#64748B" }}>
+                    {t("Select an action below to update application status.", "সিদ্ধান্ত নিতে নিচের বোতাম ব্যবহার করুন।")}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedApp(null)}
+                  style={{
+                    padding: "9px 18px",
+                    borderRadius: "8px",
+                    border: "1px solid #CBD5E1",
+                    background: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {t("Close", "বন্ধ")}
+                </button>
+
+                {canWriteNurses && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDecisionModal("RESUBMIT");
+                        setDecisionNotes("");
+                        setReviewActionError(null);
+                      }}
+                      style={{
+                        padding: "9px 18px",
+                        borderRadius: "8px",
+                        border: "1px solid #FCD34D",
+                        background: "#FFFBEB",
+                        color: "#92400E",
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      ⚠️ {t("Request Resubmission", "সংশোধনের নির্দেশ")}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDecisionModal("REJECT");
+                        setDecisionNotes("");
+                        setReviewActionError(null);
+                      }}
+                      style={{
+                        padding: "9px 18px",
+                        borderRadius: "8px",
+                        border: "1px solid #FECACA",
+                        background: "#FEF2F2",
+                        color: "#991B1B",
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      ✕ {t("Reject Application", "আবেদন বাতিল")}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDecisionModal("APPROVE");
+                        setDecisionNotes("");
+                        setReviewActionError(null);
+                      }}
+                      style={{
+                        padding: "9px 22px",
+                        borderRadius: "8px",
+                        border: "none",
+                        background: "#0D9488",
+                        color: "#ffffff",
+                        fontSize: "13px",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        boxShadow: "0 2px 4px rgba(13,148,136,0.3)",
+                      }}
+                    >
+                      ✓ {t("Approve Application", "আবেদন অনুমোদন")}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* DECISION ACTION CONFIRMATION MODAL                            */}
+      {/* ============================================================== */}
+      {showDecisionModal && selectedApp && (
+        <div
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: "rgba(15, 23, 42, 0.75)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 100000,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "14px",
+              width: "100%",
+              maxWidth: "540px",
+              boxShadow: "0 20px 25px -5px rgba(0,0,0,0.25)",
+              overflow: "hidden",
+            }}
+          >
+            {/* Header */}
+            <div
+              style={{
+                padding: "16px 20px",
+                background:
+                  showDecisionModal === "APPROVE"
+                    ? "#064E3B"
+                    : showDecisionModal === "RESUBMIT"
+                    ? "#78350F"
+                    : "#7F1D1D",
+                color: "#ffffff",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 800 }}>
+                {showDecisionModal === "APPROVE" && `✓ ${t("Approve Nurse Application", "নার্স আবেদন অনুমোদন করুন")}`}
+                {showDecisionModal === "RESUBMIT" && `⚠️ ${t("Request Application Revision", "আবেদন সংশোধনের অনুরোধ পাঠান")}`}
+                {showDecisionModal === "REJECT" && `✕ ${t("Reject Nurse Application", "নার্স আবেদন বাতিল করুন")}`}
+              </h3>
+              <button
+                onClick={() => setShowDecisionModal(null)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#ffffff",
+                  fontSize: "16px",
+                  cursor: "pointer",
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Body */}
+            <div style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+              <p style={{ margin: 0, fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
+                {showDecisionModal === "APPROVE" && (
+                  <span>
+                    {t(
+                      "Are you sure you want to approve this application? The nurse will be activated on the public directory and can receive patient care bookings.",
+                      "আপনি কি এই নার্স আবেদন অনুমোদন করতে চান? অনুমোদিত হলে নার্স সরাসরি পাবলিক ডিরেক্টরিতে তালিকাভুক্ত হবেন।",
+                    )}
+                  </span>
+                )}
+                {showDecisionModal === "RESUBMIT" && (
+                  <span>
+                    {t(
+                      "The applicant will see your feedback in their Nurse Portal and can correct their details or documents and resubmit for review.",
+                      "নার্স তার পোর্টালে আপনার মন্তব্য দেখতে পাবেন এবং প্রয়োজনীয় তথ্য সংশোধন করে পুনরায় আবেদন জমা দিতে পারবেন।",
+                    )}
+                  </span>
+                )}
+                {showDecisionModal === "REJECT" && (
+                  <span>
+                    {t(
+                      "This will formally reject the application. Please provide a clear and respectful explanation for the candidate.",
+                      "এই আবেদনটি চূড়ান্তভাবে বাতিল হবে। প্রার্থীর জন্য সুনির্দিষ্ট কারণ উল্লেখ করুন।",
+                    )}
+                  </span>
+                )}
+              </p>
+
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#1E293B", marginBottom: "6px" }}>
+                  {showDecisionModal === "APPROVE"
+                    ? t("Admin Review Notes (Optional):", "অনুমোদন মন্তব্য (ঐচ্ছিক):")
+                    : t("Reason / Feedback for Applicant (Mandatory):", "প্রার্থীর জন্য কারণ বা নির্দেশনা (বাধ্যতামূলক): *")}
+                </label>
+                <textarea
+                  rows={4}
+                  value={decisionNotes}
+                  onChange={(e) => setDecisionNotes(e.target.value)}
+                  placeholder={
+                    showDecisionModal === "APPROVE"
+                      ? t("e.g. BNMC credentials verified and approved for home healthcare...", "অনুমোদন সংক্রান্ত নোট...")
+                      : showDecisionModal === "RESUBMIT"
+                      ? t("e.g. Please re-upload a clear copy of your BNMC registration certificate and update permanent address...", "সংশোধনের বিবরণ...")
+                      : t("e.g. Minimum clinical qualification criteria not met at this time...", "বাতিলের কারণ...")
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #CBD5E1",
+                    fontSize: "13px",
+                    fontFamily: "inherit",
+                    boxSizing: "border-box",
+                    outline: "none",
+                  }}
+                />
+              </div>
+
+              {reviewActionError && (
+                <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", padding: "10px 12px", borderRadius: "8px", fontSize: "12.5px" }}>
+                  ⚠️ {reviewActionError}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div
+              style={{
+                padding: "12px 20px",
+                borderTop: "1px solid #E2E8F0",
+                background: "#F8FAFC",
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "10px",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowDecisionModal(null)}
+                disabled={reviewActionLoading}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  border: "1px solid #CBD5E1",
+                  background: "#ffffff",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {t("Cancel", "বাতিল")}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExecuteDecision}
+                disabled={reviewActionLoading}
+                style={{
+                  padding: "8px 20px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background:
+                    showDecisionModal === "APPROVE"
+                      ? "#0D9488"
+                      : showDecisionModal === "RESUBMIT"
+                      ? "#D97706"
+                      : "#DC2626",
+                  color: "#ffffff",
+                  fontSize: "13px",
+                  fontWeight: 800,
+                  cursor: reviewActionLoading ? "not-allowed" : "pointer",
+                  opacity: reviewActionLoading ? 0.7 : 1,
+                }}
+              >
+                {reviewActionLoading
+                  ? t("Saving Decision...", "সংরক্ষণ হচ্ছে...")
+                  : showDecisionModal === "APPROVE"
+                  ? t("Confirm Approval ✓", "অনুমোদন নিশ্চিত করুন ✓")
+                  : showDecisionModal === "RESUBMIT"
+                  ? t("Send Revision Request ⚠️", "সংশোধনের নির্দেশ পাঠান ⚠️")
+                  : t("Confirm Rejection ✕", "বাতিল নিশ্চিত করুন ✕")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* DOCUMENT PREVIEW MODAL (IMAGE & PDF)                           */}
+      {/* ============================================================== */}
+      {previewDoc && (
+        <div
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: "rgba(15, 23, 42, 0.85)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 100001,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "14px",
+              width: "100%",
+              maxWidth: "880px",
+              maxHeight: "92vh",
+              display: "flex",
+              flexDirection: "column",
+              boxShadow: "0 25px 50px -12px rgba(0,0,0,0.35)",
+              overflow: "hidden",
+            }}
+          >
+            {/* Preview Header */}
+            <div
+              style={{
+                padding: "14px 20px",
+                background: "#0F172A",
+                color: "#ffffff",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <div>
+                <span style={{ fontSize: "11px", fontWeight: 700, color: "#38BDF8", textTransform: "uppercase" }}>
+                  {previewDoc.doc.documentCategory}
+                </span>
+                <h4 style={{ margin: "2px 0 0", fontSize: "14px", fontWeight: 600, color: "#ffffff" }}>
+                  {previewDoc.doc.originalFilename}
+                </h4>
+              </div>
+
+              <div style={{ display: "flex", gap: "8px" }}>
+                <button
+                  onClick={() => handleDownloadDocument(previewDoc.doc)}
+                  style={{
+                    background: "#0284C7",
+                    color: "#ffffff",
+                    border: "none",
+                    padding: "6px 14px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  ⬇️ {t("Download", "ডাউনলোড")}
+                </button>
+                <button
+                  onClick={handleCloseDocPreview}
+                  style={{
+                    background: "rgba(255,255,255,0.2)",
+                    border: "none",
+                    color: "#ffffff",
+                    fontSize: "16px",
+                    width: "32px",
+                    height: "32px",
+                    borderRadius: "50%",
+                    cursor: "pointer",
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Preview Content Area */}
+            <div
+              style={{
+                flex: 1,
+                padding: "16px",
+                background: "#0B0F19",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                overflow: "auto",
+              }}
+            >
+              {previewDoc.isPdf ? (
+                <iframe
+                  src={previewDoc.url}
+                  title={previewDoc.doc.originalFilename}
+                  style={{
+                    width: "100%",
+                    height: "600px",
+                    border: "none",
+                    borderRadius: "8px",
+                    background: "#ffffff",
+                  }}
+                />
+              ) : (
+                <div style={{ textAlign: "center", maxHeight: "600px", overflow: "auto" }}>
+                  <img
+                    src={previewDoc.url}
+                    alt={previewDoc.doc.originalFilename}
+                    style={{
+                      maxWidth: "100%",
+                      maxHeight: "580px",
+                      objectFit: "contain",
+                      borderRadius: "8px",
+                      boxShadow: "0 4px 6px -1px rgba(0,0,0,0.3)",
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Preview Footer */}
+            <div
+              style={{
+                padding: "10px 20px",
+                background: "#0F172A",
+                color: "#94A3B8",
+                fontSize: "12px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <span>🔒 {t("Private, authenticated preview stream.", "সুরক্ষিত এনক্রিপ্টেড প্রিভিউ।")}</span>
+              <button
+                onClick={handleCloseDocPreview}
+                style={{
+                  background: "transparent",
+                  border: "1px solid #475569",
+                  color: "#ffffff",
+                  padding: "5px 12px",
+                  borderRadius: "6px",
+                  fontSize: "12px",
+                  cursor: "pointer",
+                }}
+              >
+                {t("Close Preview", "প্রিভিউ বন্ধ")}
               </button>
             </div>
           </div>

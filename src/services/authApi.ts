@@ -16,12 +16,14 @@ export interface LoginInput {
 
 export interface AuthUser {
   id: string;
+  uniqueId?: string;
   fullName: string;
   phone: string;
   email?: string;
   role: "PATIENT" | "NURSE" | "EMPLOYEE" | "ADMIN";
   isActive?: boolean;
   permissions?: string[];
+  profilePictureUrl?: string | null;
   createdAt: string;
 }
 

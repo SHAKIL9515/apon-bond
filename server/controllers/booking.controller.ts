@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { bookingService } from "../services/booking.service.js";
+import { userRepository } from "../repositories/index.js";
 
 function maskPatientName(name: string): string {
   if (!name) return "";
@@ -15,7 +16,13 @@ function maskPatientName(name: string): string {
 export class BookingController {
   async create(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const result = await bookingService.createBooking(req.body);
+      // Secure authenticated user context: strictly derive from verified session (req.user).
+      // Pass null (not undefined) for unauthenticated guest requests to prevent fallback to body userId/clientId.
+      const authenticatedUserId = req.user?.id ? req.user.id : null;
+      // Do not trust body userId or clientId from any HTTP request (authenticated or guest)
+      const safeBody = { ...req.body, userId: authenticatedUserId };
+      delete (safeBody as any).clientId;
+      const result = await bookingService.createBooking(safeBody, authenticatedUserId);
       res.status(201).json({
         success: true,
         message: "Care booking request submitted successfully",
@@ -146,6 +153,71 @@ export class BookingController {
       });
     } catch (error: any) {
       if (error.status) {
+        res.status(error.status).json({
+          success: false,
+          message: error.message,
+        });
+        return;
+      }
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/bookings/:bookingId/link-client
+   * Links an unassigned guest booking to a registered Client account.
+   * Authorized for ADMIN or EMPLOYEE with bookings:write permission.
+   * Actor identity is strictly derived from trusted session context (req.user).
+   */
+  async linkGuestBooking(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user || !req.user.id) {
+        res.status(401).json({
+          success: false,
+          message: "Authentication required.",
+        });
+        return;
+      }
+
+      const rawBookingId = req.params.bookingId || req.params.id;
+      const bookingId = Array.isArray(rawBookingId) ? rawBookingId[0] : rawBookingId;
+      if (!bookingId || bookingId.trim().length === 0) {
+        res.status(400).json({
+          success: false,
+          message: "Booking ID is required.",
+        });
+        return;
+      }
+
+      // Look up actor in database to retrieve verified full name for audit logging
+      const actorUser = await userRepository.findById(req.user.id);
+      const actorFullName =
+        actorUser?.fullName ||
+        (req.user.role === "ADMIN" ? "System Administrator" : "Apon Bond Staff");
+
+      const result = await bookingService.linkGuestBookingToClient({
+        bookingId: bookingId.trim(),
+        clientId: req.body.clientId,
+        careRecipientId: req.body.careRecipientId,
+        newCareRecipient: req.body.newCareRecipient,
+        referenceCodeVerified: req.body.referenceCodeVerified,
+        verificationMethod: req.body.verificationMethod,
+        reason: req.body.reason,
+        actor: {
+          id: req.user.id,
+          fullName: actorFullName,
+          role: req.user.role,
+          permissions: req.user.permissions as any,
+        },
+      });
+
+      res.status(200).json({
+        success: true,
+        message: "Guest booking successfully linked to client account.",
+        data: result,
+      });
+    } catch (error: any) {
+      if (typeof error.status === "number") {
         res.status(error.status).json({
           success: false,
           message: error.message,

@@ -31,6 +31,7 @@ uploads/
 *.sql.bak
 *.sql.gz
 *.tar.gz
+*backup*.sql
 
 # Credentials, certificates & secret keys
 credentials.json

@@ -2,8 +2,9 @@ import { request } from "./api";
 
 export interface CreateBookingInput {
   userId?: string | null;
-  patientName: string;
-  patientPhone: string;
+  careRecipientId?: string | null;
+  patientName?: string;
+  patientPhone?: string;
   serviceTitle: string;
   preferredDate: string;
   area: string;
@@ -12,6 +13,7 @@ export interface CreateBookingInput {
 export interface Booking {
   id: string;
   userId?: string | null;
+  careRecipientId?: string | null;
   referenceCode: string;
   patientName: string;
   patientPhone: string;

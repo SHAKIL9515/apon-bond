@@ -17,3 +17,8 @@ serviceRoutes.get("/services", (req, res, next) => {
 serviceRoutes.get("/services/:id", (req, res, next) => {
   serviceController.getServiceById(req, res, next);
 });
+
+// /api/uploads/:type/:filename (Public streaming for uploaded service and category images)
+serviceRoutes.get("/uploads/:type/:filename", (req, res, next) => {
+  serviceController.servePublicImage(req, res, next);
+});

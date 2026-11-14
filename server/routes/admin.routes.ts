@@ -1,7 +1,17 @@
 import { Router, type Request, type Response } from "express";
 import { getPool, isDatabaseConfigured } from "../db/client.js";
-import { requireAdminAuth, requirePermission, requireAnyPermission } from "../middleware/auth.js";
+import { requireAdminAuth, requireAuth, requireRole, requirePermission, requireAnyPermission } from "../middleware/auth.js";
 import { employeeRoutes } from "./employee.routes.js";
+import { adminServiceController } from "../controllers/adminService.controller.js";
+import {
+  createCategorySchema,
+  createServiceSchema,
+  updateCategorySchema,
+  updateCategoryStatusSchema,
+  updateServiceSchema,
+  updateServiceStatusSchema,
+  validateBody,
+} from "../middleware/validate.js";
 import {
   activityLogRepository,
   bookingRepository,
@@ -15,6 +25,161 @@ export const adminRoutes = Router();
 
 // Mount Employee & Custom Permission Administration routes under /api/admin/employees (strictly Admin only)
 adminRoutes.use("/employees", requireAdminAuth, employeeRoutes);
+
+// ============================================================================
+// Service Category Management: /api/admin/service-categories
+// Strictly Admin only (requireAuth, requireRole("ADMIN"))
+// ============================================================================
+adminRoutes.get(
+  "/service-categories",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.getAllCategories(req, res, next);
+  },
+);
+
+adminRoutes.post(
+  "/service-categories",
+  requireAuth,
+  requireRole("ADMIN"),
+  validateBody(createCategorySchema),
+  (req, res, next) => {
+    adminServiceController.createCategory(req, res, next);
+  },
+);
+
+adminRoutes.patch(
+  "/service-categories/:id",
+  requireAuth,
+  requireRole("ADMIN"),
+  validateBody(updateCategorySchema),
+  (req, res, next) => {
+    adminServiceController.updateCategory(req, res, next);
+  },
+);
+
+adminRoutes.patch(
+  "/service-categories/:id/status",
+  requireAuth,
+  requireRole("ADMIN"),
+  validateBody(updateCategoryStatusSchema),
+  (req, res, next) => {
+    adminServiceController.updateCategoryStatus(req, res, next);
+  },
+);
+
+// Category Image Upload (Standalone)
+adminRoutes.post(
+  "/service-categories/upload-image",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.uploadCategoryImage(req, res, next);
+  },
+);
+
+// Category Image Upload / Replace (Specific category)
+adminRoutes.post(
+  "/service-categories/:id/image",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.uploadCategoryImage(req, res, next);
+  },
+);
+
+// Category Image Remove
+adminRoutes.delete(
+  "/service-categories/:id/image",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.removeCategoryImage(req, res, next);
+  },
+);
+
+// ============================================================================
+// Service Catalog & Pricing Management: /api/admin/services
+// Strictly Admin only (requireAuth, requireRole("ADMIN"))
+// ============================================================================
+adminRoutes.get(
+  "/services",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.getAllServices(req, res, next);
+  },
+);
+
+adminRoutes.get(
+  "/services/:id",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.getServiceById(req, res, next);
+  },
+);
+
+adminRoutes.post(
+  "/services",
+  requireAuth,
+  requireRole("ADMIN"),
+  validateBody(createServiceSchema),
+  (req, res, next) => {
+    adminServiceController.createService(req, res, next);
+  },
+);
+
+adminRoutes.patch(
+  "/services/:id",
+  requireAuth,
+  requireRole("ADMIN"),
+  validateBody(updateServiceSchema),
+  (req, res, next) => {
+    adminServiceController.updateService(req, res, next);
+  },
+);
+
+adminRoutes.patch(
+  "/services/:id/status",
+  requireAuth,
+  requireRole("ADMIN"),
+  validateBody(updateServiceStatusSchema),
+  (req, res, next) => {
+    adminServiceController.updateServiceStatus(req, res, next);
+  },
+);
+
+// Service Image Upload (Standalone)
+adminRoutes.post(
+  "/services/upload-image",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.uploadServiceImage(req, res, next);
+  },
+);
+
+// Service Image Upload / Replace (Specific service)
+adminRoutes.post(
+  "/services/:id/image",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.uploadServiceImage(req, res, next);
+  },
+);
+
+// Service Image Remove
+adminRoutes.delete(
+  "/services/:id/image",
+  requireAuth,
+  requireRole("ADMIN"),
+  (req, res, next) => {
+    adminServiceController.removeServiceImage(req, res, next);
+  },
+);
 
 /**
  * Admin Overview Statistics: GET /api/admin/stats
@@ -475,6 +640,16 @@ adminRoutes.get(
   async (req: Request, res: Response): Promise<void> => {
     try {
       const statusQuery = typeof req.query.status === "string" ? req.query.status.toUpperCase() : undefined;
+      
+      // Explicitly guard: NOT_SUBMITTED draft profiles must NEVER appear in the Admin Review Queue
+      if (statusQuery === "NOT_SUBMITTED") {
+        res.status(200).json({
+          success: true,
+          data: [],
+        });
+        return;
+      }
+
       const validStatus = statusQuery === "PENDING" || statusQuery === "APPROVED" || statusQuery === "REJECTED"
         ? (statusQuery as NurseApplicationStatus)
         : undefined;
@@ -522,6 +697,14 @@ adminRoutes.patch(
         res.status(404).json({
           success: false,
           message: "Nurse application was not found.",
+        });
+        return;
+      }
+
+      if ((existing.status as string) === "NOT_SUBMITTED") {
+        res.status(400).json({
+          success: false,
+          message: "Cannot review or change status of a draft application that has not been submitted.",
         });
         return;
       }

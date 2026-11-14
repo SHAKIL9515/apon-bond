@@ -10,6 +10,8 @@ import { contactRoutes } from "./routes/contact.routes.js";
 import { serviceRoutes } from "./routes/service.routes.js";
 import { nurseRoutes } from "./routes/nurse.routes.js";
 import { adminRoutes } from "./routes/admin.routes.js";
+import { verificationRoutes } from "./routes/verification.routes.js";
+import { clientRoutes } from "./routes/client.routes.js";
 
 const app = express();
 
@@ -31,7 +33,7 @@ const corsOptions: CorsOptions = {
     }
   },
   credentials: true,
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
 };
 
@@ -64,47 +66,51 @@ app.get("/api/health", (_req, res) => {
 
 // Mount modular REST API routes
 app.use("/api/auth", authRoutes);
+app.use("/api/client", clientRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api", serviceRoutes);
 app.use("/api", nurseRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api", verificationRoutes);
 
 // Centralized error handler
 app.use(errorHandler);
 
-// Attempt database initialization if configured
-if (isDatabaseConfigured()) {
-  testConnection()
-    .then((connected) => {
+// Attempt sequential database initialization before listening
+async function startServer() {
+  if (isDatabaseConfigured()) {
+    try {
+      const connected = await testConnection();
       if (connected) {
-        initializeDatabase().catch((err) => {
-          console.error("PostgreSQL schema initialization error:", err.message);
-        });
+        await initializeDatabase();
       } else {
-        console.warn("PostgreSQL connection failed. Using in-memory fallback.");
+        console.warn("PostgreSQL connection probe failed. Using in-memory fallback.");
       }
-    })
-    .catch((err) => {
+    } catch (err: any) {
       console.error("Database connection probe error:", err.message);
-    });
-}
+    }
+  }
 
-// Start server
-const server = app.listen(env.PORT, env.HOST, () => {
-  const mode = isDatabaseConfigured()
-    ? "PostgreSQL (Persistent Storage)"
-    : "In-Memory (Demo Mode - No database attached)";
+  const server = app.listen(env.PORT, env.HOST, () => {
+    const mode = isDatabaseConfigured()
+      ? "PostgreSQL (Persistent Storage)"
+      : "In-Memory (Demo Mode - No database attached)";
 
-  console.log(`
+    console.log(`
 =====================================================
   Apon Bond Healthcare API running on port ${env.PORT}
   Host: ${env.HOST}
   Environment: ${env.NODE_ENV}
   Storage Mode: ${mode}
 =====================================================
-  `);
-});
+    `);
+  });
+
+  return server;
+}
+
+const serverPromise = startServer();
 
 export default app;
-export { server };
+export { serverPromise as server };

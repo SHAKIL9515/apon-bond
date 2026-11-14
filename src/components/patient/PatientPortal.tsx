@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from "react";
+import { useAuthenticatedAvatar } from "../../hooks/useAuthenticatedAvatar";
 import type { AuthUser } from "../../services/authApi";
 import { cancelPatientBooking, getMyBookings, type Booking } from "../../services/bookingApi";
+import { CareRecipientsTab } from "./CareRecipientsTab";
+import { ClientProfileTab } from "./ClientProfileTab";
 
 interface PatientPortalProps {
   currentUser: AuthUser;
@@ -8,6 +11,8 @@ interface PatientPortalProps {
   onLogout: () => void;
   onBookNewCare: () => void;
   lang: "en" | "bn";
+  initialTab?: "bookings" | "care-recipients" | "profile";
+  onUserUpdate?: (updatedUser: AuthUser) => void;
 }
 
 export const PatientPortal: React.FC<PatientPortalProps> = ({
@@ -16,16 +21,36 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
   onLogout,
   onBookNewCare,
   lang,
+  initialTab,
+  onUserUpdate,
 }) => {
   const bn = lang === "bn";
   const t = (en: string, bangla: string) => (bn ? bangla : en);
 
+  const [userState, setUserState] = useState<AuthUser>(currentUser);
+  const { blobUrl: headerAvatarBlobUrl } = useAuthenticatedAvatar(userState.profilePictureUrl);
+
+  useEffect(() => {
+    setUserState(currentUser);
+  }, [currentUser]);
+
+  const [activeTab, setActiveTab] = useState<"bookings" | "care-recipients" | "profile">(
+    initialTab || "bookings",
+  );
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "PENDING" | "CONFIRMED" | "COMPLETED" | "CANCELLED">("ALL");
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
+  const [copiedUid, setCopiedUid] = useState<boolean>(false);
+
+  function handleCopyUid(uid: string) {
+    if (!uid) return;
+    navigator.clipboard.writeText(uid);
+    setCopiedUid(true);
+    setTimeout(() => setCopiedUid(false), 2000);
+  }
 
   // Cancellation modal state
   const [cancellingBooking, setCancellingBooking] = useState<Booking | null>(null);
@@ -140,9 +165,9 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
         <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
           <div
             style={{
-              width: "36px",
-              height: "36px",
-              borderRadius: "8px",
+              width: "38px",
+              height: "38px",
+              borderRadius: "50%",
               background: "#4F46E5",
               display: "flex",
               alignItems: "center",
@@ -150,13 +175,24 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
               fontWeight: 800,
               fontSize: "18px",
               color: "#ffffff",
+              overflow: "hidden",
+              border: "1.5px solid rgba(255,255,255,0.4)",
+              flexShrink: 0,
             }}
           >
-            👤
+            {headerAvatarBlobUrl ? (
+              <img
+                src={headerAvatarBlobUrl}
+                alt={userState.fullName}
+                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              />
+            ) : (
+              <span>{userState.fullName ? userState.fullName.charAt(0).toUpperCase() : "👤"}</span>
+            )}
           </div>
           <div>
             <div style={{ fontSize: "16px", fontWeight: 700, letterSpacing: "0.5px" }}>
-              {t("Apon Bond Healthcare · Patient Portal", "আপন বন্ড হেলথকেয়ার · পেশেন্ট কেয়ার পোর্টাল")}
+              {t("Apon Bond Healthcare · Client Portal", "আপন বন্ড হেলথকেয়ার · ক্লায়েন্ট পোর্টাল")}
             </div>
             <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)" }}>
               {t("Personal Care Requests & Booking Management", "ব্যক্তিগত সেবা অনুরোধ ও বুকিং ব্যবস্থাপনা")}
@@ -187,6 +223,45 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
             <span>{t("Book New Care", "নতুন সেবা বুক করুন")}</span>
           </button>
 
+          {/* Permanent Client Unique ID Badge with Copy */}
+          {userState.uniqueId && (
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                background: "rgba(255,255,255,0.15)",
+                border: "1px solid rgba(255,255,255,0.3)",
+                padding: "5px 12px",
+                borderRadius: "20px",
+                fontSize: "12px",
+                color: "#FFFFFF",
+              }}
+            >
+              <span>🛡️ {t("Client ID:", "ক্লায়েন্ট আইডি:")}</span>
+              <span style={{ fontWeight: 800, fontFamily: "monospace", letterSpacing: "0.05em", color: "#C7D2FE" }}>
+                {userState.uniqueId}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopyUid(userState.uniqueId || "")}
+                title={t("Copy Client ID", "ক্লায়েন্ট আইডি কপি করুন")}
+                style={{
+                  background: copiedUid ? "#10B981" : "rgba(255,255,255,0.2)",
+                  border: "none",
+                  borderRadius: "4px",
+                  color: "#ffffff",
+                  fontSize: "11px",
+                  padding: "2px 6px",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                }}
+              >
+                {copiedUid ? "✓" : "📋"}
+              </button>
+            </div>
+          )}
+
           <div
             style={{
               display: "flex",
@@ -198,19 +273,20 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
               fontSize: "13px",
             }}
           >
-            <span style={{ fontWeight: 600 }}>{currentUser.fullName}</span>
+            <span style={{ fontWeight: 600 }}>{userState.fullName}</span>
             <span
               style={{
                 fontSize: "10px",
                 padding: "2px 8px",
                 borderRadius: "10px",
-                background: "#4F46E5",
+                background: "#10B981",
                 color: "#ffffff",
                 fontWeight: 800,
                 textTransform: "uppercase",
+                letterSpacing: "0.5px",
               }}
             >
-              {currentUser.role}
+              {userState.role === "PATIENT" ? "CLIENT" : userState.role}
             </span>
           </div>
 
@@ -260,10 +336,104 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
         </div>
       </header>
 
+      {/* Portal Navigation Tab Bar */}
+      <nav
+        style={{
+          background: "#ffffff",
+          borderBottom: "1px solid #e2e8f0",
+          padding: "0 24px",
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          overflowX: "auto",
+          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab("bookings")}
+          style={{
+            padding: "12px 18px",
+            fontSize: "13px",
+            fontWeight: 700,
+            color: activeTab === "bookings" ? "#4F46E5" : "#64748B",
+            background: "transparent",
+            border: "none",
+            borderBottom: activeTab === "bookings" ? "3px solid #4F46E5" : "3px solid transparent",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            transition: "all 0.15s ease",
+          }}
+        >
+          <span>📅</span>
+          <span>{t("Care Bookings & History", "সেবা বুকিং ও ইতিহাস")}</span>
+          <span
+            style={{
+              fontSize: "11px",
+              padding: "1px 7px",
+              borderRadius: "10px",
+              background: activeTab === "bookings" ? "#EEF2FF" : "#F1F5F9",
+              color: activeTab === "bookings" ? "#4F46E5" : "#64748B",
+              fontWeight: 700,
+            }}
+          >
+            {bookings.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("care-recipients")}
+          style={{
+            padding: "12px 18px",
+            fontSize: "13px",
+            fontWeight: 700,
+            color: activeTab === "care-recipients" ? "#4F46E5" : "#64748B",
+            background: "transparent",
+            border: "none",
+            borderBottom: activeTab === "care-recipients" ? "3px solid #4F46E5" : "3px solid transparent",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            transition: "all 0.15s ease",
+          }}
+        >
+          <span>👥</span>
+          <span>{t("Care Recipients Directory", "সেবাগ্রহীতা ডিরেক্টরি")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("profile")}
+          style={{
+            padding: "12px 18px",
+            fontSize: "13px",
+            fontWeight: 700,
+            color: activeTab === "profile" ? "#4F46E5" : "#64748B",
+            background: "transparent",
+            border: "none",
+            borderBottom: activeTab === "profile" ? "3px solid #4F46E5" : "3px solid transparent",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            transition: "all 0.15s ease",
+          }}
+        >
+          <span>👤</span>
+          <span>{t("Client Profile & Account", "ক্লায়েন্ট প্রোফাইল ও অ্যাকাউন্ট")}</span>
+        </button>
+      </nav>
+
       {/* Main Workspace Body */}
       <div style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
         <div style={{ maxWidth: "1200px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "20px" }}>
           
+          {activeTab === "bookings" && (
+            <>
           {/* Header Title & Actions */}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
             <div>
@@ -717,6 +887,29 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({
                 </div>
               ))}
             </div>
+          )}
+          </>
+          )}
+
+          {activeTab === "care-recipients" && (
+            <CareRecipientsTab lang={lang} />
+          )}
+
+          {activeTab === "profile" && (
+            <ClientProfileTab
+              lang={lang}
+              onProfileUpdated={(updatedProfile) => {
+                const updatedUser: AuthUser = {
+                  ...userState,
+                  profilePictureUrl: updatedProfile.profilePictureUrl || null,
+                };
+                setUserState(updatedUser);
+                onUserUpdate?.(updatedUser);
+                try {
+                  localStorage.setItem("apon-bond-user", JSON.stringify(updatedUser));
+                } catch {}
+              }}
+            />
           )}
 
         </div>

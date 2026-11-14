@@ -15,6 +15,7 @@ export type Permission =
 
 export interface AdminEmployee {
   id: string;
+  uniqueId?: string;
   fullName: string;
   phone: string;
   email?: string;
@@ -60,6 +61,7 @@ export interface ActivityLogItem {
 
 export interface SimpleUser {
   id: string;
+  uniqueId?: string;
   fullName: string;
   phone: string;
   email?: string;

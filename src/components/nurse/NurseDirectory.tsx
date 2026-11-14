@@ -5,12 +5,14 @@ interface NurseDirectoryProps {
   onClose: () => void;
   lang: "en" | "bn";
   onToggleLang?: () => void;
+  onVerifyId?: (uniqueId: string) => void;
 }
 
 export const NurseDirectory: React.FC<NurseDirectoryProps> = ({
   onClose,
   lang,
   onToggleLang,
+  onVerifyId,
 }) => {
   const bn = lang === "bn";
   const t = (en: string, bangla: string) => (bn ? bangla : en);
@@ -472,12 +474,48 @@ export const NurseDirectory: React.FC<NurseDirectoryProps> = ({
                       fontSize: "18px",
                       fontWeight: 700,
                       color: "var(--text, #0f172a)",
-                      margin: "0 0 10px",
+                      margin: "0 0 6px",
                       lineHeight: 1.3,
                     }}
                   >
                     {nurse.fullName}
                   </h2>
+
+                  {/* Apon Bond Unique Identity & BNMC Status */}
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", marginBottom: "12px" }}>
+                    {nurse.uniqueId && (
+                      <div
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          fontFamily: "monospace",
+                          color: "#065F46",
+                          background: "#ECFDF5",
+                          border: "1px solid #A7F3D0",
+                          padding: "2px 10px",
+                          borderRadius: "14px",
+                        }}
+                      >
+                        <span>🛡️ ID: {nurse.uniqueId}</span>
+                        <span style={{ fontSize: "10px", color: "#047857", fontWeight: 700 }}>✓ Verified</span>
+                      </div>
+                    )}
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        color: "#166534",
+                        background: "#DCFCE7",
+                        padding: "2px 8px",
+                        borderRadius: "10px",
+                        fontWeight: 600,
+                      }}
+                    >
+                      🩺 {t("BNMC Verified Clinical Nurse", "বিএনএমসি অনুমোদিত ক্লিনিক্যাল নার্স")}
+                    </span>
+                  </div>
 
                   {/* Fields 3 & 4: Age & Gender */}
                   <div
@@ -590,6 +628,39 @@ export const NurseDirectory: React.FC<NurseDirectoryProps> = ({
                         {nurse.experience}
                       </div>
                     </div>
+
+                    {/* Verify ID Card Button */}
+                    {nurse.uniqueId && onVerifyId && (
+                      <button
+                        type="button"
+                        onClick={() => onVerifyId(nurse.uniqueId!)}
+                        style={{
+                          marginTop: "14px",
+                          width: "100%",
+                          padding: "8px 12px",
+                          borderRadius: "8px",
+                          border: "1px solid #CBD5E1",
+                          background: "#F8FAFC",
+                          color: "#0F172A",
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: "6px",
+                          transition: "all 0.15s ease",
+                        }}
+                        onMouseEnter={(e) => {
+                          (e.currentTarget as HTMLElement).style.background = "#E2E8F0";
+                        }}
+                        onMouseLeave={(e) => {
+                          (e.currentTarget as HTMLElement).style.background = "#F8FAFC";
+                        }}
+                      >
+                        🛡️ {t("Verify ID Card", "আইডি কার্ড যাচাই")}
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
