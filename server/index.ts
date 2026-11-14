@@ -12,6 +12,7 @@ import { nurseRoutes } from "./routes/nurse.routes.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { verificationRoutes } from "./routes/verification.routes.js";
 import { clientRoutes } from "./routes/client.routes.js";
+import { employeeSelfRoutes } from "./routes/employeeSelf.routes.js";
 
 const app = express();
 
@@ -67,6 +68,7 @@ app.get("/api/health", (_req, res) => {
 // Mount modular REST API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/client", clientRoutes);
+app.use("/api/employee", employeeSelfRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api", serviceRoutes);
 app.use("/api", nurseRoutes);

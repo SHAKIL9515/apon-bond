@@ -1,5 +1,6 @@
 import { isDatabaseConfigured } from "../db/client.js";
 import {
+  inMemoryAccountDeactivationRequestRepository,
   inMemoryActivityLogRepository,
   inMemoryBookingRepository,
   inMemoryCareRecipientRepository,
@@ -10,6 +11,7 @@ import {
   inMemoryUserRepository,
 } from "./inMemory.repository.js";
 import {
+  postgresAccountDeactivationRequestRepository,
   postgresActivityLogRepository,
   postgresBookingRepository,
   postgresCareRecipientRepository,
@@ -20,6 +22,7 @@ import {
   postgresUserRepository,
 } from "./postgres.repository.js";
 import type {
+  IAccountDeactivationRequestRepository,
   IActivityLogRepository,
   IBookingRepository,
   ICareRecipientRepository,
@@ -60,6 +63,10 @@ export const userRepository: IUserRepository = {
     isDatabaseConfigured()
       ? postgresUserRepository.updateStatus(id, isActive)
       : inMemoryUserRepository.updateStatus(id, isActive),
+  updateStatusWithAudit: (id, isActive, audit) =>
+    isDatabaseConfigured()
+      ? postgresUserRepository.updateStatusWithAudit(id, isActive, audit)
+      : inMemoryUserRepository.updateStatusWithAudit(id, isActive, audit),
   update: (id, data) =>
     isDatabaseConfigured()
       ? postgresUserRepository.update(id, data)
@@ -374,5 +381,46 @@ export const serviceRepository: IServiceRepository = {
       : inMemoryServiceRepository.isImageUrlReferenced(imageUrl, excludeType, excludeId),
 };
 
-export { inMemoryServiceRepository, postgresServiceRepository };
+export const accountDeactivationRequestRepository: IAccountDeactivationRequestRepository = {
+  findById: (id) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.findById(id)
+      : inMemoryAccountDeactivationRequestRepository.findById(id),
+  findPendingByTargetUserId: (targetUserId) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.findPendingByTargetUserId(targetUserId)
+      : inMemoryAccountDeactivationRequestRepository.findPendingByTargetUserId(targetUserId),
+  list: (filter) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.list(filter)
+      : inMemoryAccountDeactivationRequestRepository.list(filter),
+  count: (filter) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.count(filter)
+      : inMemoryAccountDeactivationRequestRepository.count(filter),
+  createWithAudit: (data, audit) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.createWithAudit(data, audit)
+      : inMemoryAccountDeactivationRequestRepository.createWithAudit(data, audit),
+  cancelWithAudit: (input, audit) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.cancelWithAudit(input, audit)
+      : inMemoryAccountDeactivationRequestRepository.cancelWithAudit(input, audit),
+  approveTransaction: (input, auditLogs) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.approveTransaction(input, auditLogs)
+      : inMemoryAccountDeactivationRequestRepository.approveTransaction(input, auditLogs),
+  rejectTransaction: (input, audit) =>
+    isDatabaseConfigured()
+      ? postgresAccountDeactivationRequestRepository.rejectTransaction(input, audit)
+      : inMemoryAccountDeactivationRequestRepository.rejectTransaction(input, audit),
+};
+
+export {
+  inMemoryServiceRepository,
+  postgresServiceRepository,
+  inMemoryActivityLogRepository,
+  inMemoryAccountDeactivationRequestRepository,
+  postgresAccountDeactivationRequestRepository,
+};
 export * from "./types.js";

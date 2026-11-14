@@ -56,7 +56,13 @@ export class AuthService {
     });
 
     const token = jwt.sign(
-      { sub: newUser.id, role: newUser.role, phone: newUser.phone, email: newUser.email },
+      {
+        sub: newUser.id,
+        role: newUser.role,
+        phone: newUser.phone,
+        email: newUser.email,
+        tokenVersion: newUser.tokenVersion,
+      },
       env.JWT_SECRET,
       { expiresIn: "7d" },
     );
@@ -103,7 +109,13 @@ export class AuthService {
     }
 
     const token = jwt.sign(
-      { sub: user.id, role: user.role, phone: user.phone, email: user.email },
+      {
+        sub: user.id,
+        role: user.role,
+        phone: user.phone,
+        email: user.email,
+        tokenVersion: user.tokenVersion,
+      },
       env.JWT_SECRET,
       { expiresIn: "7d" },
     );

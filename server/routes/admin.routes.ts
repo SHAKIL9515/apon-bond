@@ -10,8 +10,13 @@ import {
   updateCategoryStatusSchema,
   updateServiceSchema,
   updateServiceStatusSchema,
+  approveDeactivationRequestSchema,
+  rejectDeactivationRequestSchema,
+  listDeactivationRequestsQuerySchema,
   validateBody,
+  validateQuery,
 } from "../middleware/validate.js";
+import { deactivationRequestController } from "../controllers/deactivationRequest.controller.js";
 import {
   activityLogRepository,
   bookingRepository,
@@ -959,3 +964,47 @@ adminRoutes.get("/db-diagnostics", requireAdminAuth, async (_req: Request, res: 
     }
   }
 });
+
+// ============================================================================
+// Dual-Custody Account Deactivation Requests (Module 3 Step 4.3)
+// Strictly Admin only (requireAdminAuth with valid Admin JWT)
+// ============================================================================
+
+// List all deactivation requests with optional status/target/requester filters and pagination
+adminRoutes.get(
+  "/deactivation-requests",
+  requireAdminAuth,
+  validateQuery(listDeactivationRequestsQuerySchema),
+  (req: Request, res: Response, next) => {
+    deactivationRequestController.listAdminRequests(req, res, next);
+  },
+);
+
+// Get details of a single deactivation request
+adminRoutes.get(
+  "/deactivation-requests/:id",
+  requireAdminAuth,
+  (req: Request, res: Response, next) => {
+    deactivationRequestController.getRequestById(req, res, next);
+  },
+);
+
+// Approve a pending deactivation request (deactivates target and increments token version atomically)
+adminRoutes.post(
+  "/deactivation-requests/:id/approve",
+  requireAdminAuth,
+  validateBody(approveDeactivationRequestSchema),
+  (req: Request, res: Response, next) => {
+    deactivationRequestController.approveRequest(req, res, next);
+  },
+);
+
+// Reject a pending deactivation request (mandatory notes >= 5 characters)
+adminRoutes.post(
+  "/deactivation-requests/:id/reject",
+  requireAdminAuth,
+  validateBody(rejectDeactivationRequestSchema),
+  (req: Request, res: Response, next) => {
+    deactivationRequestController.rejectRequest(req, res, next);
+  },
+);

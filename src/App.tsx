@@ -3930,6 +3930,7 @@ export default function App() {
           currentUser={currentUser}
           onClose={closePortal}
           lang={lang}
+          onUserUpdate={(updated) => setCurrentUser(updated)}
         />
       )}
 

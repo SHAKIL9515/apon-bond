@@ -697,6 +697,174 @@ export function resolveClientAvatarPath(userId: string, filename: string): { fil
 }
 
 // ============================================================================
+// Employee Avatar Storage Management
+// Storage root: <STORAGE_ROOT>/employee-avatars/<safeUserId>/
+// ============================================================================
+
+export interface SavedEmployeeAvatar {
+  storageKey: string;
+  storagePath: string;
+  publicUrl: string;
+  filename: string;
+  mimeType: AllowedMimeType;
+  fileSizeBytes: number;
+}
+
+/**
+ * Securely stores an employee profile picture in the storage directory.
+ * Path: <STORAGE_ROOT>/employee-avatars/<safeUserId>/<avatar_uuid>.webp
+ * Defends against path traversal attacks.
+ */
+export async function saveEmployeeProfilePicture(
+  userId: string,
+  buffer: Buffer,
+): Promise<SavedEmployeeAvatar> {
+  const validation = validateClientProfilePicture(buffer);
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+
+  const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeUserId || safeUserId !== userId) {
+    throw new Error("Invalid employee identifier.");
+  }
+
+  // Optimize with Sharp (PROFILE profile: max 600x600, quality 82, auto EXIF rotate, preserve aspect ratio)
+  const optimized = await optimizeImageBuffer(buffer, OPTIMIZATION_PROFILES.PROFILE);
+
+  const storageBase = path.resolve(env.STORAGE_ROOT, "employee-avatars");
+  const targetDir = path.resolve(storageBase, safeUserId);
+
+  // Path traversal guard on directory
+  const relativeFromBase = path.relative(storageBase, targetDir);
+  if (relativeFromBase.startsWith("..") || path.isAbsolute(relativeFromBase)) {
+    throw new Error("Access denied: Invalid directory path traversal.");
+  }
+
+  await fs.promises.mkdir(targetDir, { recursive: true });
+
+  const avatarUuid = crypto.randomUUID();
+  const filename = `avatar_${avatarUuid}.webp`;
+  const targetPath = path.resolve(targetDir, filename);
+
+  // Path traversal guard on file
+  const relativeFile = path.relative(targetDir, targetPath);
+  if (relativeFile.startsWith("..") || path.isAbsolute(relativeFile)) {
+    throw new Error("Access denied: Invalid file path traversal.");
+  }
+
+  // Atomic file write via temporary file
+  const tmpPath = path.resolve(targetDir, `.tmp_avatar_${avatarUuid}_${Date.now()}.tmp`);
+  try {
+    await fs.promises.writeFile(tmpPath, optimized.buffer);
+    const stat = await fs.promises.stat(tmpPath);
+    if (stat.size === 0) {
+      throw new Error("Optimized avatar file is empty.");
+    }
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (writeErr: any) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw new Error(`Failed to save avatar: ${writeErr.message}`);
+  }
+
+  const storageKey = `employee-avatars/${safeUserId}/${filename}`;
+  const publicUrl = `/api/employee/avatar/${safeUserId}/${filename}`;
+
+  return {
+    storageKey,
+    storagePath: targetPath,
+    publicUrl,
+    filename,
+    mimeType: "image/webp",
+    fileSizeBytes: optimized.sizeBytes,
+  };
+}
+
+/**
+ * Cleans up old employee avatars after a successful database update,
+ * retaining only the currently active avatar.
+ */
+export async function cleanupOldEmployeeAvatars(userId: string, currentFilename: string): Promise<void> {
+  const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeUserId || safeUserId !== userId) return;
+
+  const storageBase = path.resolve(env.STORAGE_ROOT, "employee-avatars");
+  const targetDir = path.resolve(storageBase, safeUserId);
+  try {
+    if (fs.existsSync(targetDir)) {
+      const files = await fs.promises.readdir(targetDir);
+      for (const f of files) {
+        if (f.startsWith("avatar_") && f !== currentFilename) {
+          await fs.promises.unlink(path.resolve(targetDir, f)).catch(() => {});
+        }
+      }
+    }
+  } catch {}
+}
+
+/**
+ * Safely deletes an employee profile picture from storage.
+ */
+export async function deleteEmployeeProfilePicture(userId: string): Promise<boolean> {
+  const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeUserId || safeUserId !== userId) {
+    return false;
+  }
+
+  const storageBase = path.resolve(env.STORAGE_ROOT, "employee-avatars");
+  const targetDir = path.resolve(storageBase, safeUserId);
+
+  const relativeFromBase = path.relative(storageBase, targetDir);
+  if (relativeFromBase.startsWith("..") || path.isAbsolute(relativeFromBase)) {
+    return false;
+  }
+
+  try {
+    if (fs.existsSync(targetDir)) {
+      const files = await fs.promises.readdir(targetDir);
+      for (const f of files) {
+        if (f.startsWith("avatar_")) {
+          await fs.promises.unlink(path.resolve(targetDir, f)).catch(() => {});
+        }
+      }
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the absolute path for an employee avatar with path traversal defense.
+ */
+export function resolveEmployeeAvatarPath(userId: string, filename: string): { filePath: string; mimeType: AllowedMimeType } {
+  const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeUserId || safeUserId !== userId) {
+    throw new Error("Invalid employee identifier.");
+  }
+
+  // Filename must match avatar_<uuid>.<ext>
+  if (!/^avatar_[a-zA-Z0-9-]+\.(jpe?g|png|webp)$/i.test(filename)) {
+    throw new Error("Invalid avatar filename format.");
+  }
+
+  const storageBase = path.resolve(env.STORAGE_ROOT, "employee-avatars");
+  const targetDir = path.resolve(storageBase, safeUserId);
+  const resolved = path.resolve(targetDir, filename);
+
+  const relative = path.relative(targetDir, resolved);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("Access denied: Path traversal detected.");
+  }
+
+  const ext = path.extname(filename).toLowerCase().replace(".", "");
+  const mimeType: AllowedMimeType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+
+  return { filePath: resolved, mimeType };
+}
+
+// ============================================================================
 // Service & Category Image Storage Management
 // ============================================================================
 

@@ -602,6 +602,54 @@ export const updateServiceStatusSchema = z
   })
   .strict({ message: "Unrecognized or privileged fields are not permitted" });
 
+// ============================================================================
+// Account Deactivation Request Schemas (Module 3 Step 4.3)
+// ============================================================================
+
+export const createDeactivationRequestSchema = z
+  .object({
+    targetUserId: z
+      .string({ required_error: "targetUserId is required" })
+      .trim()
+      .min(1, "targetUserId cannot be empty")
+      .max(64, "targetUserId is too long"),
+    reason: z
+      .string({ required_error: "reason is required" })
+      .trim()
+      .min(10, "Deactivation request reason must be at least 10 characters")
+      .max(2000, "Reason cannot exceed 2000 characters"),
+  })
+  .strict({ message: "Unrecognized or privileged fields are not permitted" });
+
+export const rejectDeactivationRequestSchema = z
+  .object({
+    rejectionReason: z
+      .string({ required_error: "rejectionReason is required" })
+      .trim()
+      .min(5, "Rejection notes are mandatory and must be at least 5 characters")
+      .max(2000, "Rejection notes cannot exceed 2000 characters"),
+  })
+  .strict({ message: "Unrecognized or privileged fields are not permitted" });
+
+export const approveDeactivationRequestSchema = z
+  .object({
+    reviewNotes: z
+      .string()
+      .trim()
+      .max(2000, "Review notes cannot exceed 2000 characters")
+      .optional(),
+  })
+  .strict({ message: "Unrecognized or privileged fields are not permitted" });
+
+export const listDeactivationRequestsQuerySchema = z
+  .object({
+    status: z.enum(["PENDING", "APPROVED", "REJECTED", "CANCELLED"]).optional(),
+    targetUserId: z.string().trim().max(64).optional(),
+    requestedBy: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(20).optional(),
+  });
+
 export function validateBody(schema: z.ZodSchema) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -612,6 +660,28 @@ export function validateBody(schema: z.ZodSchema) {
         res.status(400).json({
           success: false,
           message: "Validation failed",
+          errors: error.issues.map((err) => ({
+            field: err.path.join("."),
+            message: err.message,
+          })),
+        });
+        return;
+      }
+      next(error);
+    }
+  };
+}
+
+export function validateQuery(schema: z.ZodSchema) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      req.query = (await schema.parseAsync(req.query)) as any;
+      next();
+    } catch (error) {
+      if (error instanceof ZodError) {
+        res.status(400).json({
+          success: false,
+          message: "Query validation failed",
           errors: error.issues.map((err) => ({
             field: err.path.join("."),
             message: err.message,

@@ -12,8 +12,10 @@ export const ALL_PERMISSIONS = [
   "messages:write",
   "patients:read",
   "patients:write",
+  "patients:request_deactivate",
   "nurses:read",
   "nurses:write",
+  "nurses:request_deactivate",
 ] as const;
 
 export type Permission = (typeof ALL_PERMISSIONS)[number];
@@ -36,6 +38,7 @@ export interface User {
   emergencyContactName?: string | null;
   emergencyContactPhone?: string | null;
   profilePictureUrl?: string | null;
+  tokenVersion: number;
 }
 
 export interface UserPermission {
@@ -296,13 +299,18 @@ export interface UpdateClientProfileDTO {
 }
 
 export interface IUserRepository {
-  create(data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId"> & { isActive?: boolean; uniqueId?: string }): Promise<User>;
+  create(data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId" | "tokenVersion"> & { isActive?: boolean; uniqueId?: string; tokenVersion?: number }): Promise<User>;
   findByPhone(phone: string): Promise<User | null>;
   findByEmail(email: string): Promise<User | null>;
   findByIdentifier(identifier: string): Promise<User | null>;
   findById(id: string): Promise<User | null>;
   findByUniqueId(uniqueId: string): Promise<User | null>;
   updateStatus(id: string, isActive: boolean): Promise<User | null>;
+  updateStatusWithAudit(
+    id: string,
+    isActive: boolean,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<User | null>;
   update(id: string, data: Partial<Pick<User, "fullName" | "phone" | "email" | "address" | "emergencyContactName" | "emergencyContactPhone">>): Promise<User | null>;
   updateClientProfile(id: string, data: UpdateClientProfileDTO): Promise<User | null>;
   updateProfilePicture(id: string, profilePictureUrl: string | null): Promise<User | null>;
@@ -601,4 +609,106 @@ export interface INurseProfileRepository {
   findDocumentById(id: string): Promise<NurseDocument | null>;
   listDocuments(nurseProfileId: string): Promise<NurseDocument[]>;
   deleteDocument(id: string): Promise<boolean>;
+}
+
+/**
+ * ============================================================================
+ * Module 3: Account Deactivation Requests
+ * Dual-custody lifecycle: PENDING -> APPROVED | REJECTED | CANCELLED
+ * ============================================================================
+ */
+
+export type DeactivationRequestStatus = "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+
+export interface AccountDeactivationRequest {
+  id: string;
+  targetUserId: string | null;
+  targetRole: "PATIENT" | "NURSE";
+  targetName: string;
+  targetPhone: string;
+  targetUniqueId?: string | null;
+  requestedBy: string | null;
+  requestedByName: string;
+  requestedByPhone: string;
+  reason: string;
+  status: DeactivationRequestStatus;
+  reviewedBy?: string | null;
+  reviewedByName?: string | null;
+  reviewNotes?: string | null;
+  reviewedAt?: Date | null;
+  cancelledBy?: string | null;
+  cancelledAt?: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateDeactivationRequestDTO {
+  targetUserId: string;
+  reason: string;
+}
+
+export interface ResolvedDeactivationRequestData {
+  targetUserId: string;
+  targetRole: "PATIENT" | "NURSE";
+  targetName: string;
+  targetPhone: string;
+  targetUniqueId?: string | null;
+  requestedBy: string;
+  requestedByName: string;
+  requestedByPhone: string;
+  reason: string;
+}
+
+export interface ApproveDeactivationInput {
+  requestId: string;
+  adminId: string;
+  adminName: string;
+  reviewNotes?: string;
+}
+
+export interface RejectDeactivationInput {
+  requestId: string;
+  adminId: string;
+  adminName: string;
+  rejectionReason: string;
+}
+
+export interface CancelDeactivationInput {
+  requestId: string;
+  requesterId: string;
+  requesterName: string;
+}
+
+export interface DeactivationRequestFilter {
+  status?: DeactivationRequestStatus;
+  targetUserId?: string;
+  requestedBy?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface IAccountDeactivationRequestRepository {
+  findById(id: string): Promise<AccountDeactivationRequest | null>;
+  findPendingByTargetUserId(targetUserId: string): Promise<AccountDeactivationRequest | null>;
+  list(filter?: DeactivationRequestFilter): Promise<AccountDeactivationRequest[]>;
+  count(filter?: DeactivationRequestFilter): Promise<number>;
+  createWithAudit(
+    data: ResolvedDeactivationRequestData,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest>;
+  cancelWithAudit(
+    input: CancelDeactivationInput,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest>;
+  approveTransaction(
+    input: ApproveDeactivationInput,
+    auditLogs: Array<Omit<ActivityLog, "id" | "createdAt">>,
+  ): Promise<{
+    request: AccountDeactivationRequest;
+    targetUser: User;
+  }>;
+  rejectTransaction(
+    input: RejectDeactivationInput,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest>;
 }

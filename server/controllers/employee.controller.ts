@@ -75,7 +75,15 @@ export class EmployeeController {
         });
         return;
       }
-      const employee = await employeeService.updateEmployeeStatus(id, isActive);
+      const actorId = req.user?.id;
+      const actorName =
+        req.user?.id === "admin_service_key"
+          ? "System Administrator"
+          : req.user?.phone || req.user?.email || "Admin";
+      const employee = await employeeService.updateEmployeeStatus(id, isActive, {
+        actorId,
+        actorName,
+      });
       res.status(200).json({
         success: true,
         message: `Employee account ${isActive ? "activated" : "deactivated"} successfully.`,

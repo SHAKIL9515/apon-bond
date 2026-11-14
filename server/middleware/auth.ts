@@ -10,6 +10,7 @@ export interface AuthenticatedUser {
   phone?: string;
   email?: string;
   permissions?: Permission[];
+  tokenVersion?: number;
 }
 
 declare global {
@@ -20,12 +21,113 @@ declare global {
   }
 }
 
+export interface JwtValidationResult {
+  valid: boolean;
+  status?: number;
+  message?: string;
+  user?: import("../repositories/types.js").User;
+}
+
+/**
+ * Validates a Bearer JWT token against cryptographic signature, expiration,
+ * required payload claims (sub, role, tokenVersion), and authoritative database state.
+ *
+ * Rules:
+ * 1. Signature & expiration check via env.JWT_SECRET.
+ * 2. Payload validation: sub and role must be strings; tokenVersion must be number.
+ *    Legacy tokens without tokenVersion are strictly rejected.
+ * 3. Authoritative account lookup: user must exist in database.
+ * 4. Active status check: inactive accounts (isActive === false) are rejected with 403 Forbidden.
+ * 5. Role check: JWT role must strictly match database role.
+ * 6. Token version check: JWT tokenVersion must strictly match database token_version.
+ */
+export async function validateBearerToken(token: string): Promise<JwtValidationResult> {
+  let decoded: any;
+  try {
+    decoded = jwt.verify(token, env.JWT_SECRET) as any;
+  } catch (err: any) {
+    const isExpired = err.name === "TokenExpiredError";
+    return {
+      valid: false,
+      status: 401,
+      message: isExpired
+        ? "Authentication failed: Session token has expired."
+        : "Authentication failed: Invalid token.",
+    };
+  }
+
+  if (
+    !decoded ||
+    !decoded.sub ||
+    typeof decoded.sub !== "string" ||
+    !decoded.role ||
+    typeof decoded.role !== "string"
+  ) {
+    return {
+      valid: false,
+      status: 401,
+      message: "Authentication failed: Invalid token payload.",
+    };
+  }
+
+  // Reject legacy tokens without tokenVersion or non-number tokenVersion
+  if (
+    decoded.tokenVersion === undefined ||
+    decoded.tokenVersion === null ||
+    typeof decoded.tokenVersion !== "number"
+  ) {
+    return {
+      valid: false,
+      status: 401,
+      message: "Authentication failed: Token version is missing or invalid. Please log in again.",
+    };
+  }
+
+  const user = await userRepository.findById(decoded.sub);
+  if (!user) {
+    return {
+      valid: false,
+      status: 401,
+      message: "Authentication failed: User account not found.",
+    };
+  }
+
+  if (user.isActive === false) {
+    return {
+      valid: false,
+      status: 403,
+      message: "Forbidden: Account is deactivated. Please contact an administrator.",
+    };
+  }
+
+  if (user.role !== decoded.role) {
+    return {
+      valid: false,
+      status: 401,
+      message: "Authentication failed: Token role mismatch.",
+    };
+  }
+
+  if (decoded.tokenVersion !== user.tokenVersion) {
+    return {
+      valid: false,
+      status: 401,
+      message: "Authentication failed: Session has been revoked or invalidated. Please log in again.",
+    };
+  }
+
+  return {
+    valid: true,
+    user,
+  };
+}
+
 /**
  * Middleware requiring authenticated JWT user.
- * Validates the Authorization: Bearer <token> header against env.JWT_SECRET.
- * On success, attaches decoded user { id, role, phone, email } to req.user.
+ * Validates the Authorization: Bearer <token> header against env.JWT_SECRET and authoritative DB user state.
+ * On success, attaches decoded user { id, role, phone, email, tokenVersion } to req.user.
  */
-export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res.status(401).json({
@@ -45,39 +147,34 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   }
 
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as any;
-    if (!decoded || !decoded.sub) {
-      res.status(401).json({
+    const result = await validateBearerToken(token);
+    if (!result.valid || !result.user) {
+      res.status(result.status || 401).json({
         success: false,
-        message: "Authentication failed: Invalid token payload.",
+        message: result.message || "Authentication failed.",
       });
       return;
     }
 
     req.user = {
-      id: decoded.sub,
-      role: decoded.role,
-      phone: decoded.phone,
-      email: decoded.email,
+      id: result.user.id,
+      role: result.user.role,
+      phone: result.user.phone,
+      email: result.user.email,
+      tokenVersion: result.user.tokenVersion,
     };
     next();
-  } catch (err: any) {
-    const isExpired = err.name === "TokenExpiredError";
-    res.status(401).json({
-      success: false,
-      message: isExpired
-        ? "Authentication failed: Session token has expired."
-        : "Authentication failed: Invalid token.",
-    });
+  } catch (err) {
+    next(err);
   }
 }
 
 /**
  * Optional authentication middleware.
- * If Authorization: Bearer <token> is present and valid, sets req.user.
- * If absent or invalid, simply proceeds without rejecting (req.user remains undefined).
+ * If Authorization: Bearer <token> is present and valid in database, sets req.user.
+ * If absent, invalid, or revoked, simply proceeds without rejecting (req.user remains undefined).
  */
-export function optionalAuth(req: Request, _res: Response, next: NextFunction): void {
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return next();
@@ -87,13 +184,14 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
   if (!token) return next();
 
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as any;
-    if (decoded && decoded.sub) {
+    const result = await validateBearerToken(token);
+    if (result.valid && result.user) {
       req.user = {
-        id: decoded.sub,
-        role: decoded.role,
-        phone: decoded.phone,
-        email: decoded.email,
+        id: result.user.id,
+        role: result.user.role,
+        phone: result.user.phone,
+        email: result.user.email,
+        tokenVersion: result.user.tokenVersion,
       };
     }
   } catch {
@@ -131,68 +229,55 @@ export function requireRole(...allowedRoles: (Role | string)[]) {
 
 /**
  * Middleware requiring admin authorization.
- * Allows access via:
- * 1. Admin JWT token in Authorization: Bearer <token> with role === "ADMIN"
- * 2. Pre-shared secret key in x-admin-key header strictly matching env.ADMIN_KEY
- *
- * Security Rules:
- * - ADMIN_KEY is mandatory in production (NODE_ENV === "production"). If missing in production, access is strictly denied.
- * - Never falls back to a hardcoded key.
- * - Rejects any unauthenticated or unauthorized requests with 401.
+ * Strictly requires a valid Admin JWT token in Authorization: Bearer <token> with role === "ADMIN".
+ * Static service keys (x-admin-key) are strictly rejected from all administrative APIs.
  */
 export function requireAdminAuth(req: Request, res: Response, next: NextFunction): void {
-  const configuredAdminKey = env.ADMIN_KEY?.trim();
-
-  // Rule 1: In production, ADMIN_KEY environment variable is mandatory.
-  // If not configured, all administrative access is strictly blocked.
-  if (env.NODE_ENV === "production" && (!configuredAdminKey || configuredAdminKey.length === 0)) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res.status(401).json({
       success: false,
-      message: "Unauthorized: ADMIN_KEY environment variable is mandatory in production.",
+      message: "Unauthorized: Missing or invalid Authorization header. Valid Admin JWT required.",
     });
     return;
   }
 
-  // Method 1: Check x-admin-key header against env.ADMIN_KEY from environment variables
-  const providedKey = req.headers["x-admin-key"];
-  if (
-    configuredAdminKey &&
-    typeof providedKey === "string" &&
-    providedKey.trim().length > 0 &&
-    providedKey.trim() === configuredAdminKey
-  ) {
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({
+      success: false,
+      message: "Unauthorized: Missing token.",
+    });
+    return;
+  }
+
+  try {
+    const decoded = jwt.verify(token, env.JWT_SECRET) as any;
+    if (!decoded || decoded.role !== "ADMIN") {
+      res.status(401).json({
+        success: false,
+        message: "Unauthorized: Administrative privileges required.",
+      });
+      return;
+    }
+
     req.user = {
-      id: "admin_service_key",
-      role: "ADMIN",
+      id: decoded.sub,
+      role: decoded.role,
+      phone: decoded.phone,
+      email: decoded.email,
+      tokenVersion: decoded.tokenVersion,
     };
     return next();
+  } catch (err: any) {
+    res.status(401).json({
+      success: false,
+      message:
+        err?.name === "TokenExpiredError"
+          ? "Unauthorized: Session token has expired."
+          : "Unauthorized: Invalid token.",
+    });
   }
-
-  // Method 2: Check Authorization: Bearer <jwt> with role === "ADMIN"
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice(7).trim();
-    try {
-      const decoded = jwt.verify(token, env.JWT_SECRET) as any;
-      if (decoded && decoded.role === "ADMIN") {
-        req.user = {
-          id: decoded.sub,
-          role: decoded.role,
-          phone: decoded.phone,
-          email: decoded.email,
-        };
-        return next();
-      }
-    } catch {
-      // Fall through to 401
-    }
-  }
-
-  // Deny access if neither authentication method succeeds
-  res.status(401).json({
-    success: false,
-    message: "Unauthorized: Admin authorization required.",
-  });
 }
 
 /**
@@ -213,33 +298,18 @@ export function requirePermission(...requiredPermissions: Permission[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // 1. Ensure user is authenticated
     if (!req.user || !req.user.id) {
-      const configuredAdminKey = env.ADMIN_KEY?.trim();
-      const providedKey = req.headers["x-admin-key"];
-      if (
-        configuredAdminKey &&
-        typeof providedKey === "string" &&
-        providedKey.trim().length > 0 &&
-        providedKey.trim() === configuredAdminKey
-      ) {
-        req.user = {
-          id: "admin_service_key",
-          role: "ADMIN",
-          permissions: [...ALL_PERMISSIONS],
-        };
-        return next();
-      }
-
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.slice(7).trim();
         try {
-          const decoded = jwt.verify(token, env.JWT_SECRET) as any;
-          if (decoded && decoded.sub) {
+          const result = await validateBearerToken(token);
+          if (result.valid && result.user) {
             req.user = {
-              id: decoded.sub,
-              role: decoded.role,
-              phone: decoded.phone,
-              email: decoded.email,
+              id: result.user.id,
+              role: result.user.role,
+              phone: result.user.phone,
+              email: result.user.email,
+              tokenVersion: result.user.tokenVersion,
             };
           }
         } catch {
@@ -310,33 +380,18 @@ export function requireAnyPermission(...allowedPermissions: Permission[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // 1. Ensure user is authenticated
     if (!req.user || !req.user.id) {
-      const configuredAdminKey = env.ADMIN_KEY?.trim();
-      const providedKey = req.headers["x-admin-key"];
-      if (
-        configuredAdminKey &&
-        typeof providedKey === "string" &&
-        providedKey.trim().length > 0 &&
-        providedKey.trim() === configuredAdminKey
-      ) {
-        req.user = {
-          id: "admin_service_key",
-          role: "ADMIN",
-          permissions: [...ALL_PERMISSIONS],
-        };
-        return next();
-      }
-
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.slice(7).trim();
         try {
-          const decoded = jwt.verify(token, env.JWT_SECRET) as any;
-          if (decoded && decoded.sub) {
+          const result = await validateBearerToken(token);
+          if (result.valid && result.user) {
             req.user = {
-              id: decoded.sub,
-              role: decoded.role,
-              phone: decoded.phone,
-              email: decoded.email,
+              id: result.user.id,
+              role: result.user.role,
+              phone: result.user.phone,
+              email: result.user.email,
+              tokenVersion: result.user.tokenVersion,
             };
           }
         } catch {
@@ -398,9 +453,8 @@ export function requireAnyPermission(...allowedPermissions: Permission[]) {
 
 /**
  * Authentication middleware for private avatar streaming endpoint.
- * Validates either:
- * 1. Bearer JWT token in Authorization header.
- * 2. x-admin-key header strictly matching env.ADMIN_KEY.
+ * Strictly validates Bearer JWT token in Authorization header.
+ * Static service keys (x-admin-key) are rejected.
  *
  * If missing or invalid -> returns 401 Unauthorized.
  * On success -> attaches decoded user to req.user and proceeds.
@@ -410,24 +464,7 @@ export async function requireAvatarAuth(req: Request, res: Response, next: NextF
     return next();
   }
 
-  // 1. Check x-admin-key
-  const configuredAdminKey = env.ADMIN_KEY?.trim();
-  const providedKey = req.headers["x-admin-key"];
-  if (
-    configuredAdminKey &&
-    typeof providedKey === "string" &&
-    providedKey.trim().length > 0 &&
-    providedKey.trim() === configuredAdminKey
-  ) {
-    req.user = {
-      id: "admin_service_key",
-      role: "ADMIN",
-      permissions: [...ALL_PERMISSIONS],
-    };
-    return next();
-  }
-
-  // 2. Check Authorization: Bearer <token>
+  // Check Authorization: Bearer <token>
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res.status(401).json({
@@ -447,28 +484,24 @@ export async function requireAvatarAuth(req: Request, res: Response, next: NextF
   }
 
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as any;
-    if (!decoded || !decoded.sub) {
-      res.status(401).json({
+    const result = await validateBearerToken(token);
+    if (!result.valid || !result.user) {
+      res.status(result.status || 401).json({
         success: false,
-        message: "Authentication failed: Invalid token payload.",
+        message: result.message || "Authentication failed.",
       });
       return;
     }
+
     req.user = {
-      id: decoded.sub,
-      role: decoded.role,
-      phone: decoded.phone,
-      email: decoded.email,
+      id: result.user.id,
+      role: result.user.role,
+      phone: result.user.phone,
+      email: result.user.email,
+      tokenVersion: result.user.tokenVersion,
     };
     next();
-  } catch (err: any) {
-    const isExpired = err.name === "TokenExpiredError";
-    res.status(401).json({
-      success: false,
-      message: isExpired
-        ? "Authentication failed: Session token has expired."
-        : "Authentication failed: Invalid token.",
-    });
+  } catch (err) {
+    next(err);
   }
 }

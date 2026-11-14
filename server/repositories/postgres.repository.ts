@@ -2,8 +2,11 @@ import { getPool } from "../db/client.js";
 import type { CategoryData } from "../data/categories.data.js";
 import type { ServiceData } from "../data/services.data.js";
 import type {
+  AccountDeactivationRequest,
   ActivityLog,
+  ApproveDeactivationInput,
   Booking,
+  CancelDeactivationInput,
   CareRecipient,
   ContactMessage,
   CreateBookingWithServiceLockDTO,
@@ -11,6 +14,9 @@ import type {
   CreateCategoryDTO,
   CreateNurseProfileDTO,
   CreateServiceDTO,
+  DeactivationRequestFilter,
+  DeactivationRequestStatus,
+  IAccountDeactivationRequestRepository,
   IActivityLogRepository,
   IBookingRepository,
   ICareRecipientRepository,
@@ -27,6 +33,8 @@ import type {
   NurseProfile,
   Permission,
   PublicNurseCard,
+  RejectDeactivationInput,
+  ResolvedDeactivationRequestData,
   Role,
   Service,
   ServiceCategory,
@@ -65,6 +73,7 @@ function mapUserRow(row: any): User {
     emergencyContactName: row.emergency_contact_name || null,
     emergencyContactPhone: row.emergency_contact_phone || null,
     profilePictureUrl: row.profile_picture_url || null,
+    tokenVersion: row.token_version !== undefined && row.token_version !== null ? Number(row.token_version) : 1,
   };
 }
 
@@ -205,7 +214,7 @@ function mapNurseProfileRow(row: any): NurseProfile {
 }
 
 export class PostgresUserRepository implements IUserRepository {
-  async create(data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId"> & { isActive?: boolean; uniqueId?: string }): Promise<User> {
+  async create(data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId" | "tokenVersion"> & { isActive?: boolean; uniqueId?: string; tokenVersion?: number }): Promise<User> {
     const pool = getPool();
     if (!pool) throw new Error("Database connection pool is not configured.");
 
@@ -216,20 +225,21 @@ export class PostgresUserRepository implements IUserRepository {
     const role = data.role || "PATIENT";
 
     const res = await pool.query(
-      `INSERT INTO users (id, full_name, phone, email, password_hash, role, is_active, unique_id)
+      `INSERT INTO users (id, full_name, phone, email, password_hash, role, is_active, unique_id, token_version)
        VALUES (
          $1, $2, $3, $4, $5, $6, $7,
          COALESCE(
            $8,
-           CASE 
+           CASE
              WHEN $6::VARCHAR = 'NURSE' THEN 'AB-NUR-' || LPAD(nextval('seq_apon_nurse_uid')::TEXT, 6, '0')
              WHEN $6::VARCHAR = 'PATIENT' THEN 'AB-CLI-' || LPAD(nextval('seq_apon_client_uid')::TEXT, 6, '0')
              ELSE 'AB-EMP-' || LPAD(nextval('seq_apon_employee_uid')::TEXT, 6, '0')
            END
-         )
+         ),
+         COALESCE($9, 1)
        )
        RETURNING *;`,
-      [id, data.fullName, phone, email, data.passwordHash, role, isActive, data.uniqueId || null],
+      [id, data.fullName, phone, email, data.passwordHash, role, isActive, data.uniqueId || null, data.tokenVersion ?? 1],
     );
 
     return mapUserRow(res.rows[0]);
@@ -298,16 +308,94 @@ export class PostgresUserRepository implements IUserRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `UPDATE users SET is_active = $1 WHERE id = $2 RETURNING *;`,
+      `UPDATE users
+       SET is_active = $1,
+           token_version = CASE
+             WHEN is_active = true AND $1 = false THEN token_version + 1
+             ELSE token_version
+           END
+       WHERE id = $2
+       RETURNING *;`,
       [isActive, id],
     );
     if (res.rows.length === 0) return null;
     return mapUserRow(res.rows[0]);
   }
 
+  async updateStatusWithAudit(
+    id: string,
+    isActive: boolean,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<User | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+
+      const res = await client.query(
+        `UPDATE users
+         SET is_active = $1,
+             token_version = CASE
+               WHEN is_active = true AND $1 = false THEN token_version + 1
+               ELSE token_version
+             END
+         WHERE id = $2
+         RETURNING *;`,
+        [isActive, id],
+      );
+
+      if (res.rows.length === 0) {
+        await client.query("ROLLBACK;");
+        return null;
+      }
+
+      const updatedUser = mapUserRow(res.rows[0]);
+
+      const logId = `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const details = audit.details
+        ? { ...audit.details, tokenVersion: updatedUser.tokenVersion }
+        : { tokenVersion: updatedUser.tokenVersion };
+
+      await client.query(
+        `INSERT INTO activity_logs (id, actor_id, actor_name, action, target_type, target_id, details)
+         VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+        [
+          logId,
+          audit.actorId || null,
+          audit.actorName,
+          audit.action,
+          audit.targetType,
+          id,
+          JSON.stringify(details),
+        ],
+      );
+
+      await client.query("COMMIT;");
+      return updatedUser;
+    } catch (err) {
+      await client.query("ROLLBACK;");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async listByRole(role: Role): Promise<User[]> {
     const pool = getPool();
     if (!pool) throw new Error("Database connection pool is not configured.");
+
+    if (role === "NURSE") {
+      const res = await pool.query(
+        `SELECT u.*, COALESCE(u.profile_picture_url, np.photo_url) AS profile_picture_url
+         FROM users u
+         LEFT JOIN nurse_profiles np ON u.id = np.user_id
+         WHERE u.role = 'NURSE'
+         ORDER BY u.created_at DESC;`,
+      );
+      return res.rows.map(mapUserRow);
+    }
 
     const res = await pool.query(
       `SELECT * FROM users WHERE role = $1 ORDER BY created_at DESC;`,
@@ -340,8 +428,8 @@ export class PostgresUserRepository implements IUserRepository {
         : existing.emergencyContactPhone;
 
     const res = await pool.query(
-      `UPDATE users 
-       SET full_name = $1, phone = $2, email = $3, address = $4, emergency_contact_name = $5, emergency_contact_phone = $6 
+      `UPDATE users
+       SET full_name = $1, phone = $2, email = $3, address = $4, emergency_contact_name = $5, emergency_contact_phone = $6
        WHERE id = $7 RETURNING *;`,
       [fullName, phone, email, address || null, emergencyContactName || null, emergencyContactPhone || null, id],
     );
@@ -369,8 +457,8 @@ export class PostgresUserRepository implements IUserRepository {
       data.profilePictureUrl !== undefined ? data.profilePictureUrl : existing.profilePictureUrl;
 
     const res = await pool.query(
-      `UPDATE users 
-       SET address = $1, emergency_contact_name = $2, emergency_contact_phone = $3, profile_picture_url = $4 
+      `UPDATE users
+       SET address = $1, emergency_contact_name = $2, emergency_contact_phone = $3, profile_picture_url = $4
        WHERE id = $5 RETURNING *;`,
       [address || null, emergencyContactName || null, emergencyContactPhone || null, profilePictureUrl || null, id],
     );
@@ -383,8 +471,8 @@ export class PostgresUserRepository implements IUserRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `UPDATE users 
-       SET profile_picture_url = $1 
+      `UPDATE users
+       SET profile_picture_url = $1
        WHERE id = $2 RETURNING *;`,
       [profilePictureUrl || null, id],
     );
@@ -403,7 +491,7 @@ export class PostgresBookingRepository implements IBookingRepository {
 
     const res = await pool.query(
       `INSERT INTO bookings (
-        id, user_id, reference_code, patient_name, patient_phone, service_title, 
+        id, user_id, reference_code, patient_name, patient_phone, service_title,
         preferred_date, area, status, care_recipient_id, service_id, service_price, pricing_unit
        )
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9, $10, $11, $12)
@@ -489,7 +577,7 @@ export class PostgresBookingRepository implements IBookingRepository {
 
       const res = await client.query(
         `INSERT INTO bookings (
-          id, user_id, reference_code, patient_name, patient_phone, service_title, 
+          id, user_id, reference_code, patient_name, patient_phone, service_title,
           preferred_date, area, status, care_recipient_id, service_id, service_price, pricing_unit,
           created_at, updated_at
          )
@@ -587,9 +675,9 @@ export class PostgresBookingRepository implements IBookingRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `UPDATE bookings 
-       SET status = COALESCE($1, status), 
-           assigned_nurse_id = CASE WHEN $2::text IS NOT NULL THEN $2 ELSE assigned_nurse_id END, 
+      `UPDATE bookings
+       SET status = COALESCE($1, status),
+           assigned_nurse_id = CASE WHEN $2::text IS NOT NULL THEN $2 ELSE assigned_nurse_id END,
            assigned_nurse_name = CASE WHEN $3::text IS NOT NULL THEN $3 ELSE assigned_nurse_name END
        WHERE id = $4 RETURNING *;`,
       [status || null, assignedNurseId ?? null, assignedNurseName ?? null, id],
@@ -739,12 +827,12 @@ export class PostgresBookingRepository implements IBookingRepository {
 
       // 4. Update booking
       const bkgUpdateRes = await client.query(
-        `UPDATE bookings 
-         SET user_id = $1, 
-             care_recipient_id = $2, 
-             updated_by = $3, 
-             updated_at = NOW() 
-         WHERE id = $4 
+        `UPDATE bookings
+         SET user_id = $1,
+             care_recipient_id = $2,
+             updated_by = $3,
+             updated_at = NOW()
+         WHERE id = $4
          RETURNING *;`,
         [targetUser.id, targetRecipient.id, data.actor.fullName, data.bookingId],
       );
@@ -959,7 +1047,7 @@ export class PostgresNurseProfileRepository implements INurseProfileRepository {
     if (this.hasExpandedSchema !== null) return this.hasExpandedSchema;
     try {
       const res = await client.query(
-        `SELECT 1 FROM information_schema.columns 
+        `SELECT 1 FROM information_schema.columns
          WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'date_of_birth' LIMIT 1;`,
       );
       this.hasExpandedSchema = res.rows.length > 0;
@@ -973,7 +1061,7 @@ export class PostgresNurseProfileRepository implements INurseProfileRepository {
     if (this.hasChildTables !== null) return this.hasChildTables;
     try {
       const res = await client.query(
-        `SELECT 1 FROM information_schema.tables 
+        `SELECT 1 FROM information_schema.tables
          WHERE table_schema = current_schema() AND table_name = 'nurse_educations' LIMIT 1;`,
       );
       this.hasChildTables = res.rows.length > 0;
@@ -1257,7 +1345,7 @@ export class PostgresNurseProfileRepository implements INurseProfileRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `SELECT np.*, u.unique_id 
+      `SELECT np.*, u.unique_id
        FROM nurse_profiles np
        JOIN users u ON np.user_id = u.id
        WHERE np.user_id = $1 LIMIT 1;`,
@@ -1272,7 +1360,7 @@ export class PostgresNurseProfileRepository implements INurseProfileRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `SELECT np.*, u.unique_id 
+      `SELECT np.*, u.unique_id
        FROM nurse_profiles np
        JOIN users u ON np.user_id = u.id
        WHERE np.id = $1 LIMIT 1;`,
@@ -2293,8 +2381,8 @@ export class PostgresServiceRepository implements IServiceRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     let query = `
-      SELECT s.*, c.name AS category_name 
-      FROM services s 
+      SELECT s.*, c.name AS category_name
+      FROM services s
       JOIN service_categories c ON s.category_id = c.id
     `;
     const params: any[] = [];
@@ -2329,9 +2417,9 @@ export class PostgresServiceRepository implements IServiceRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `SELECT s.*, c.name AS category_name 
-       FROM services s 
-       LEFT JOIN service_categories c ON s.category_id = c.id 
+      `SELECT s.*, c.name AS category_name
+       FROM services s
+       LEFT JOIN service_categories c ON s.category_id = c.id
        WHERE s.id = $1 LIMIT 1;`,
       [id]
     );
@@ -2359,9 +2447,9 @@ export class PostgresServiceRepository implements IServiceRepository {
     if (!pool) throw new Error("Database connection pool is not configured.");
 
     const res = await pool.query(
-      `SELECT s.*, c.name AS category_name 
-       FROM services s 
-       LEFT JOIN service_categories c ON s.category_id = c.id 
+      `SELECT s.*, c.name AS category_name
+       FROM services s
+       LEFT JOIN service_categories c ON s.category_id = c.id
        WHERE LOWER(s.title) = LOWER($1) OR s.bn_title = $1 LIMIT 1;`,
       [title.trim()]
     );
@@ -2413,3 +2501,516 @@ export class PostgresServiceRepository implements IServiceRepository {
 }
 
 export const postgresServiceRepository = new PostgresServiceRepository();
+
+/**
+ * ============================================================================
+ * Module 3: Account Deactivation Request PostgreSQL Repository
+ * Enforces dual-custody lifecycle and atomic audit logging.
+ * ============================================================================
+ */
+
+function mapDeactivationRequestRow(row: any): AccountDeactivationRequest {
+  return {
+    id: row.id,
+    targetUserId: row.target_user_id || null,
+    targetRole: row.target_role,
+    targetName: row.target_name,
+    targetPhone: row.target_phone,
+    targetUniqueId: row.target_unique_id || null,
+    requestedBy: row.requested_by || null,
+    requestedByName: row.requested_by_name,
+    requestedByPhone: row.requested_by_phone,
+    reason: row.reason,
+    status: row.status as DeactivationRequestStatus,
+    reviewedBy: row.reviewed_by || null,
+    reviewedByName: row.reviewed_by_name || null,
+    reviewNotes: row.review_notes || null,
+    reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : null,
+    cancelledBy: row.cancelled_by || null,
+    cancelledAt: row.cancelled_at ? new Date(row.cancelled_at) : null,
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+  };
+}
+
+export class PostgresAccountDeactivationRequestRepository
+  implements IAccountDeactivationRequestRepository
+{
+  async findById(id: string): Promise<AccountDeactivationRequest | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+    const res = await pool.query(
+      `SELECT * FROM account_deactivation_requests WHERE id = $1;`,
+      [id],
+    );
+    return res.rows.length > 0 ? mapDeactivationRequestRow(res.rows[0]) : null;
+  }
+
+  async findPendingByTargetUserId(
+    targetUserId: string,
+  ): Promise<AccountDeactivationRequest | null> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+    const res = await pool.query(
+      `SELECT * FROM account_deactivation_requests WHERE target_user_id = $1 AND status = 'PENDING' LIMIT 1;`,
+      [targetUserId],
+    );
+    return res.rows.length > 0 ? mapDeactivationRequestRow(res.rows[0]) : null;
+  }
+
+  async list(
+    filter?: DeactivationRequestFilter,
+  ): Promise<AccountDeactivationRequest[]> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const conditions: string[] = [];
+    const values: any[] = [];
+    let pIdx = 1;
+
+    if (filter?.status) {
+      conditions.push(`status = $${pIdx++}`);
+      values.push(filter.status);
+    }
+    if (filter?.targetUserId) {
+      conditions.push(`target_user_id = $${pIdx++}`);
+      values.push(filter.targetUserId);
+    }
+    if (filter?.requestedBy) {
+      conditions.push(`requested_by = $${pIdx++}`);
+      values.push(filter.requestedBy);
+    }
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    let query = `SELECT * FROM account_deactivation_requests ${whereClause} ORDER BY created_at DESC`;
+
+    if (filter?.limit) {
+      query += ` LIMIT $${pIdx++}`;
+      values.push(filter.limit);
+    }
+    if (filter?.offset) {
+      query += ` OFFSET $${pIdx++}`;
+      values.push(filter.offset);
+    }
+
+    const res = await pool.query(query, values);
+    return res.rows.map(mapDeactivationRequestRow);
+  }
+
+  async count(filter?: DeactivationRequestFilter): Promise<number> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+
+    const conditions: string[] = [];
+    const values: any[] = [];
+    let pIdx = 1;
+
+    if (filter?.status) {
+      conditions.push(`status = $${pIdx++}`);
+      values.push(filter.status);
+    }
+    if (filter?.targetUserId) {
+      conditions.push(`target_user_id = $${pIdx++}`);
+      values.push(filter.targetUserId);
+    }
+    if (filter?.requestedBy) {
+      conditions.push(`requested_by = $${pIdx++}`);
+      values.push(filter.requestedBy);
+    }
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const res = await pool.query(
+      `SELECT COUNT(*) as total FROM account_deactivation_requests ${whereClause};`,
+      values,
+    );
+    return parseInt(res.rows[0].total, 10);
+  }
+
+  async createWithAudit(
+    data: ResolvedDeactivationRequestData,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+
+      // Validate authoritative target user
+      const targetRes = await client.query(
+        `SELECT id, full_name, phone, role, unique_id, is_active FROM users WHERE id = $1;`,
+        [data.targetUserId],
+      );
+      if (targetRes.rows.length === 0) {
+        throw new Error(`Target user ${data.targetUserId} not found.`);
+      }
+      const targetUser = targetRes.rows[0];
+      if (targetUser.role !== "PATIENT" && targetUser.role !== "NURSE") {
+        throw new Error(
+          `Cannot request deactivation for user role '${targetUser.role}'. Only PATIENT and NURSE accounts are eligible.`,
+        );
+      }
+      if (!targetUser.is_active) {
+        throw new Error(`User account is already deactivated.`);
+      }
+
+      // Validate authoritative requester user
+      const reqRes = await client.query(
+        `SELECT id, full_name, phone, role, is_active FROM users WHERE id = $1;`,
+        [data.requestedBy],
+      );
+      if (reqRes.rows.length === 0) {
+        throw new Error(`Requester user ${data.requestedBy} not found.`);
+      }
+      const requester = reqRes.rows[0];
+      if (!requester.is_active) {
+        throw new Error(`Requester account is deactivated.`);
+      }
+
+      // Validate reason length
+      const cleanReason = (data.reason || "").trim();
+      if (cleanReason.length < 10) {
+        throw new Error(
+          "Deactivation request reason must be at least 10 characters.",
+        );
+      }
+
+      // Pre-check for duplicate pending request (also guarded by unique partial index)
+      const pendingCheck = await client.query(
+        `SELECT id FROM account_deactivation_requests WHERE target_user_id = $1 AND status = 'PENDING';`,
+        [data.targetUserId],
+      );
+      if (pendingCheck.rows.length > 0) {
+        throw new Error(
+          `A pending deactivation request already exists for target user ${data.targetUserId}.`,
+        );
+      }
+
+      const requestId = `deact_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const insertReqRes = await client.query(
+        `INSERT INTO account_deactivation_requests (
+          id, target_user_id, target_role, target_name, target_phone, target_unique_id,
+          requested_by, requested_by_name, requested_by_phone, reason, status,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', NOW(), NOW())
+        RETURNING *;`,
+        [
+          requestId,
+          targetUser.id,
+          targetUser.role,
+          targetUser.full_name,
+          targetUser.phone,
+          targetUser.unique_id || null,
+          requester.id,
+          requester.full_name,
+          requester.phone,
+          cleanReason,
+        ],
+      );
+      const createdRequest = mapDeactivationRequestRow(insertReqRes.rows[0]);
+
+      // Insert audit log
+      const logId = `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      await client.query(
+        `INSERT INTO activity_logs (id, actor_id, actor_name, action, target_type, target_id, details, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW());`,
+        [
+          logId,
+          requester.id,
+          audit.actorName || requester.full_name,
+          audit.action || "ACCOUNT_DEACTIVATION_REQUESTED",
+          audit.targetType || "ACCOUNT_DEACTIVATION_REQUEST",
+          createdRequest.id,
+          audit.details
+            ? JSON.stringify(audit.details)
+            : JSON.stringify({
+                targetUserId: targetUser.id,
+                targetRole: targetUser.role,
+                targetUniqueId: targetUser.unique_id,
+                reason: cleanReason,
+              }),
+        ],
+      );
+
+      await client.query("COMMIT;");
+      return createdRequest;
+    } catch (err: any) {
+      await client.query("ROLLBACK;");
+      if (
+        err.code === "23505" ||
+        err.message?.includes("idx_unique_pending_deactivation_target")
+      ) {
+        throw new Error(
+          `A pending deactivation request already exists for target user ${data.targetUserId}.`,
+        );
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async cancelWithAudit(
+    input: CancelDeactivationInput,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+
+      // Lock request row
+      const reqRes = await client.query(
+        `SELECT * FROM account_deactivation_requests WHERE id = $1 FOR UPDATE;`,
+        [input.requestId],
+      );
+      if (reqRes.rows.length === 0) {
+        throw new Error(`Deactivation request ${input.requestId} not found.`);
+      }
+      const request = reqRes.rows[0];
+
+      // Verify ownership
+      if (request.requested_by !== input.requesterId) {
+        throw new Error(
+          "Forbidden: You can only cancel deactivation requests that you submitted.",
+        );
+      }
+
+      // Verify status is PENDING
+      if (request.status !== "PENDING") {
+        throw new Error(
+          `Cannot cancel request: current status is '${request.status}' (expected 'PENDING').`,
+        );
+      }
+
+      // Update status and cancellation metadata
+      const updateRes = await client.query(
+        `UPDATE account_deactivation_requests
+         SET status = 'CANCELLED',
+             cancelled_by = $1,
+             cancelled_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $2
+         RETURNING *;`,
+        [input.requesterId, input.requestId],
+      );
+      const updatedRequest = mapDeactivationRequestRow(updateRes.rows[0]);
+
+      // Insert cancellation audit log
+      const logId = `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      await client.query(
+        `INSERT INTO activity_logs (id, actor_id, actor_name, action, target_type, target_id, details, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW());`,
+        [
+          logId,
+          input.requesterId,
+          audit.actorName || input.requesterName,
+          audit.action || "ACCOUNT_DEACTIVATION_CANCELLED",
+          audit.targetType || "ACCOUNT_DEACTIVATION_REQUEST",
+          updatedRequest.id,
+          audit.details
+            ? JSON.stringify(audit.details)
+            : JSON.stringify({
+                targetUserId: updatedRequest.targetUserId,
+                status: "CANCELLED",
+              }),
+        ],
+      );
+
+      await client.query("COMMIT;");
+      return updatedRequest;
+    } catch (err: any) {
+      await client.query("ROLLBACK;");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async approveTransaction(
+    input: ApproveDeactivationInput,
+    auditLogs: Array<Omit<ActivityLog, "id" | "createdAt">>,
+  ): Promise<{ request: AccountDeactivationRequest; targetUser: User }> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+
+      // Lock request row
+      const reqRes = await client.query(
+        `SELECT * FROM account_deactivation_requests WHERE id = $1 FOR UPDATE;`,
+        [input.requestId],
+      );
+      if (reqRes.rows.length === 0) {
+        throw new Error(`Deactivation request ${input.requestId} not found.`);
+      }
+      const request = reqRes.rows[0];
+
+      if (request.status !== "PENDING") {
+        throw new Error(
+          `Cannot approve request: current status is '${request.status}' (expected 'PENDING').`,
+        );
+      }
+
+      // Prevent self-deactivation
+      if (request.target_user_id === input.adminId) {
+        throw new Error("Admin cannot deactivate their own account.");
+      }
+
+      // Lock target user row
+      const userRes = await client.query(
+        `SELECT * FROM users WHERE id = $1 FOR UPDATE;`,
+        [request.target_user_id],
+      );
+      if (userRes.rows.length === 0) {
+        throw new Error(`Target user ${request.target_user_id} not found.`);
+      }
+
+      // Update target user: is_active = FALSE, token_version = token_version + 1
+      const updateUserRes = await client.query(
+        `UPDATE users
+         SET is_active = FALSE,
+             token_version = token_version + 1
+         WHERE id = $1
+         RETURNING *;`,
+        [request.target_user_id],
+      );
+      const updatedUser = mapUserRow(updateUserRes.rows[0]);
+
+      // Update request to APPROVED with reviewer metadata
+      const reviewNotes = input.reviewNotes ? input.reviewNotes.trim() : null;
+      const updateReqRes = await client.query(
+        `UPDATE account_deactivation_requests
+         SET status = 'APPROVED',
+             reviewed_by = $1,
+             reviewed_by_name = $2,
+             review_notes = $3,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *;`,
+        [input.adminId, input.adminName, reviewNotes, input.requestId],
+      );
+      const updatedRequest = mapDeactivationRequestRow(updateReqRes.rows[0]);
+
+      // Insert required audit logs
+      for (const log of auditLogs) {
+        const logId = `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        await client.query(
+          `INSERT INTO activity_logs (id, actor_id, actor_name, action, target_type, target_id, details, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, NOW());`,
+          [
+            logId,
+            input.adminId,
+            log.actorName || input.adminName,
+            log.action,
+            log.targetType,
+            log.targetId ||
+              (log.targetType === "USER"
+                ? updatedUser.id
+                : updatedRequest.id),
+            log.details ? JSON.stringify(log.details) : null,
+          ],
+        );
+      }
+
+      await client.query("COMMIT;");
+      return {
+        request: updatedRequest,
+        targetUser: updatedUser,
+      };
+    } catch (err: any) {
+      await client.query("ROLLBACK;");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async rejectTransaction(
+    input: RejectDeactivationInput,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest> {
+    const pool = getPool();
+    if (!pool) throw new Error("Database connection pool is not configured.");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN;");
+
+      // Lock request row
+      const reqRes = await client.query(
+        `SELECT * FROM account_deactivation_requests WHERE id = $1 FOR UPDATE;`,
+        [input.requestId],
+      );
+      if (reqRes.rows.length === 0) {
+        throw new Error(`Deactivation request ${input.requestId} not found.`);
+      }
+      const request = reqRes.rows[0];
+
+      if (request.status !== "PENDING") {
+        throw new Error(
+          `Cannot reject request: current status is '${request.status}' (expected 'PENDING').`,
+        );
+      }
+
+      // Require rejection notes >= 5 non-whitespace characters
+      const cleanNotes = (input.rejectionReason || "").trim();
+      if (cleanNotes.length < 5) {
+        throw new Error(
+          "Rejection notes are mandatory and must be at least 5 characters.",
+        );
+      }
+
+      // Update request to REJECTED
+      const updateReqRes = await client.query(
+        `UPDATE account_deactivation_requests
+         SET status = 'REJECTED',
+             reviewed_by = $1,
+             reviewed_by_name = $2,
+             review_notes = $3,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *;`,
+        [input.adminId, input.adminName, cleanNotes, input.requestId],
+      );
+      const updatedRequest = mapDeactivationRequestRow(updateReqRes.rows[0]);
+
+      // Insert rejection audit log
+      const logId = `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      await client.query(
+        `INSERT INTO activity_logs (id, actor_id, actor_name, action, target_type, target_id, details, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW());`,
+        [
+          logId,
+          input.adminId,
+          audit.actorName || input.adminName,
+          audit.action || "ACCOUNT_DEACTIVATION_REJECTED",
+          audit.targetType || "ACCOUNT_DEACTIVATION_REQUEST",
+          updatedRequest.id,
+          audit.details
+            ? JSON.stringify(audit.details)
+            : JSON.stringify({
+                targetUserId: updatedRequest.targetUserId,
+                rejectionReason: cleanNotes,
+              }),
+        ],
+      );
+
+      await client.query("COMMIT;");
+      return updatedRequest;
+    } catch (err: any) {
+      await client.query("ROLLBACK;");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+export const postgresAccountDeactivationRequestRepository =
+  new PostgresAccountDeactivationRequestRepository();

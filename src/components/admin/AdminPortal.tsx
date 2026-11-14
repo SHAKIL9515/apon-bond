@@ -36,14 +36,21 @@ import {
 } from "../../services/nurseApi";
 import { api } from "../../services/api";
 import { ServiceManagementTab } from "./ServiceManagementTab";
+import { StaffProfileModal } from "./StaffProfileModal";
+import { useAuthenticatedAvatar } from "../../hooks/useAuthenticatedAvatar";
+import { AuthenticatedAvatar } from "../common/AuthenticatedAvatar";
+import { EmployeeDeactivationTab } from "../employee/EmployeeDeactivationTab";
+import { RequestDeactivationModal, type PreselectedTarget } from "../employee/RequestDeactivationModal";
+import { AdminDeactivationReviewTab } from "./AdminDeactivationReviewTab";
 
 interface AdminPortalProps {
   currentUser: AuthUser;
   onClose: () => void;
   lang: "en" | "bn";
+  onUserUpdate?: (updatedUser: AuthUser) => void;
 }
 
-type TabType = "overview" | "nurse-applications" | "services" | "employees" | "permissions" | "bookings" | "users" | "messages" | "activity";
+type TabType = "overview" | "nurse-applications" | "services" | "employees" | "permissions" | "bookings" | "users" | "messages" | "activity" | "deactivation-requests";
 
 const PERMISSION_GROUPS: Record<
   string,
@@ -79,6 +86,7 @@ const PERMISSION_GROUPS: Record<
     permissions: [
       { id: "patients:read", desc: "View registered patient accounts and history", bnDesc: "নিবন্ধিত রোগী অ্যাকাউন্ট ও পূর্বের ইতিহাস দেখুন" },
       { id: "patients:write", desc: "Update patient records & contact details", bnDesc: "রোগীর তথ্য ও যোগাযোগের বিবরণ আপডেট করুন" },
+      { id: "patients:request_deactivate", desc: "Submit account deactivation requests for patients", bnDesc: "রোগীর অ্যাকাউন্ট নিষ্ক্রিয়করণের অনুরোধ জমা দিন" },
     ],
   },
   nurses: {
@@ -87,13 +95,26 @@ const PERMISSION_GROUPS: Record<
     permissions: [
       { id: "nurses:read", desc: "View active nurses and credentials", bnDesc: "সকল সক্রিয় নার্স ও যোগ্যতার তালিকা দেখুন" },
       { id: "nurses:write", desc: "Manage nurse profiles and shift allocations", bnDesc: "নার্স প্রোফাইল ও শিফট বণ্টন পরিচালনা করুন" },
+      { id: "nurses:request_deactivate", desc: "Submit account deactivation requests for nurses", bnDesc: "নার্সের অ্যাকাউন্ট নিষ্ক্রিয়করণের অনুরোধ জমা দিন" },
     ],
   },
 };
 
-export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, lang }) => {
+export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, lang, onUserUpdate }) => {
   const bn = lang === "bn";
   const t = (en: string, bangla: string) => (bn ? bangla : en);
+
+  const [userState, setUserState] = useState<AuthUser>(currentUser);
+  const [showStaffProfileModal, setShowStaffProfileModal] = useState(false);
+  const { blobUrl: staffAvatarBlobUrl } = useAuthenticatedAvatar(userState.profilePictureUrl);
+
+  const handleUserUpdated = (updatedUser: AuthUser) => {
+    setUserState(updatedUser);
+    onUserUpdate?.(updatedUser);
+    try {
+      localStorage.setItem("apon-bond-user", JSON.stringify(updatedUser));
+    } catch {}
+  };
 
   const [activeTab, setActiveTab] = useState<TabType>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -182,6 +203,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
   const [docLoadingId, setDocLoadingId] = useState<string | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
 
+  // Deactivation requests state (Employee Portal)
+  const [deactivationTarget, setDeactivationTarget] = useState<PreselectedTarget | null>(null);
+  const [showDeactivationModal, setShowDeactivationModal] = useState(false);
+
   const isAdmin = currentUser.role === "ADMIN";
   const userPermissions = new Set<string>(currentUser.permissions || []);
 
@@ -203,6 +228,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
         return hasPermission("patients:read") || hasPermission("nurses:read");
       case "messages":
         return hasPermission("messages:read") || hasPermission("messages:write");
+      case "deactivation-requests":
+        return true;
       case "employees":
       case "permissions":
       case "activity":
@@ -866,17 +893,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
           )}
 
           <div
+            onClick={() => {
+              if (userState.role === "EMPLOYEE") {
+                setShowStaffProfileModal(true);
+              }
+            }}
             style={{
               display: "flex",
               alignItems: "center",
-              gap: "8px",
-              padding: "6px 14px",
-              borderRadius: "20px",
-              background: "rgba(255,255,255,0.12)",
+              gap: "10px",
+              padding: userState.role === "EMPLOYEE" ? "4px 14px 4px 6px" : "6px 14px",
+              borderRadius: "24px",
+              background: "rgba(255,255,255,0.14)",
               fontSize: "13px",
+              cursor: userState.role === "EMPLOYEE" ? "pointer" : "default",
+              transition: "all 0.2s ease",
             }}
+            title={
+              userState.role === "EMPLOYEE"
+                ? t("Click to manage profile photo", "প্রোফাইল ছবি পরিবর্তন করতে ক্লিক করুন")
+                : undefined
+            }
           >
-            <span style={{ fontWeight: 600 }}>{currentUser.fullName}</span>
+            {/* Avatar thumbnail or initials */}
+            <div
+              style={{
+                width: "32px",
+                height: "32px",
+                borderRadius: "50%",
+                overflow: "hidden",
+                border: "2px solid rgba(255,255,255,0.7)",
+                background: "#0D9488",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: "12px",
+                fontWeight: 800,
+                color: "#ffffff",
+                flexShrink: 0,
+                boxShadow: "0 2px 4px rgba(0,0,0,0.15)",
+              }}
+            >
+              {staffAvatarBlobUrl ? (
+                <img
+                  src={staffAvatarBlobUrl}
+                  alt={userState.fullName}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+              ) : (
+                <span>
+                  {userState.fullName
+                    ? userState.fullName
+                        .split(" ")
+                        .filter(Boolean)
+                        .map((n) => n[0])
+                        .slice(0, 2)
+                        .join("")
+                        .toUpperCase()
+                    : "ST"}
+                </span>
+              )}
+            </div>
+
+            <span style={{ fontWeight: 600 }}>{userState.fullName}</span>
             <span
               style={{
                 fontSize: "10px",
@@ -888,7 +967,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                 textTransform: "uppercase",
               }}
             >
-              {currentUser.role}
+              {userState.role}
             </span>
           </div>
 
@@ -965,6 +1044,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
               ...(isAdmin || hasPermission("patients:read") || hasPermission("nurses:read")
                 ? [{ id: "users" as TabType, label: t("Patients & Nurses", "রোগী ও নার্স তালিকা"), icon: "🩺" }]
                 : []),
+              {
+                id: "deactivation-requests" as TabType,
+                label: isAdmin
+                  ? t("Deactivation Review", "নিষ্ক্রিয়করণ পর্যালোচনা")
+                  : t("Deactivation Requests", "নিষ্ক্রিয়করণ অনুরোধ"),
+                icon: "⚠️",
+              },
               ...(isAdmin || hasPermission("messages:read") || hasPermission("messages:write")
                 ? [{ id: "messages" as TabType, label: t("Customer Inquiries", "গ্রাহক বার্তা ও জিজ্ঞাসা"), icon: "✉️" }]
                 : []),
@@ -1268,6 +1354,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                               }}
                             >
                               {t("+ Add New Employee", "+ নতুন কর্মী যোগ করুন")}
+                            </button>
+                          )}
+                          {!isAdmin && userState.role === "EMPLOYEE" && (
+                            <button
+                              onClick={() => setShowStaffProfileModal(true)}
+                              style={{
+                                background: "#0D9488",
+                                color: "#ffffff",
+                                border: "none",
+                                padding: "9px 18px",
+                                borderRadius: "8px",
+                                fontSize: "13px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              📷 {t("My Profile & Photo", "আমার প্রোফাইল ও ছবি")}
                             </button>
                           )}
                           {(isAdmin || hasPermission("bookings:read")) && (
@@ -1757,28 +1860,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                                     {/* Applicant Details */}
                                     <td style={{ padding: "12px 16px" }}>
                                       <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                        <div
-                                          style={{
-                                            width: "38px",
-                                            height: "38px",
-                                            borderRadius: "50%",
-                                            background: "#0D9488",
-                                            color: "#ffffff",
-                                            display: "flex",
-                                            alignItems: "center",
-                                            justifyContent: "center",
-                                            fontWeight: 700,
-                                            fontSize: "14px",
-                                            overflow: "hidden",
-                                            flexShrink: 0,
-                                          }}
-                                        >
-                                          {app.photoUrl && app.photoUrl.startsWith("data:image/") ? (
-                                            <img src={app.photoUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                                          ) : (
-                                            app.fullName ? app.fullName.charAt(0).toUpperCase() : "N"
-                                          )}
-                                        </div>
+                                        <AuthenticatedAvatar url={app.photoUrl} name={app.fullName || "Nurse"} size={38} />
                                         <div>
                                           <div style={{ fontWeight: 700, color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                                             <span>{app.fullName || t("Unnamed Applicant", "নাম প্রকাশে অনিচ্ছুক")}</span>
@@ -2024,8 +2106,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                       {filteredEmployees.map((emp) => (
                         <tr key={emp.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                           <td style={{ padding: "12px 16px" }}>
-                            <div style={{ fontWeight: 700, color: "#0f172a" }}>{emp.fullName}</div>
-                            <div style={{ fontSize: "11px", color: "#64748b" }}>ID: {emp.id}</div>
+                            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                              <AuthenticatedAvatar url={emp.profilePictureUrl} name={emp.fullName} size={36} />
+                              <div>
+                                <div style={{ fontWeight: 700, color: "#0f172a" }}>{emp.fullName}</div>
+                                <div style={{ fontSize: "11px", color: "#64748b" }}>ID: {emp.id}</div>
+                              </div>
+                            </div>
                           </td>
                           <td style={{ padding: "12px 16px" }}>
                             <div style={{ fontWeight: 600 }}>{emp.phone}</div>
@@ -2783,6 +2870,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                         <th style={{ padding: "12px 16px" }}>{t("Email Address", "ইমেল")}</th>
                         <th style={{ padding: "12px 16px" }}>{t("Role", "ভূমিকা")}</th>
                         <th style={{ padding: "12px 16px" }}>{t("Joined Date", "যোগদানের তারিখ")}</th>
+                        <th style={{ padding: "12px 16px", textAlign: "right" }}>{t("Actions", "পদক্ষেপ")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2797,7 +2885,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                               <span style={{ color: "#94a3b8" }}>-</span>
                             )}
                           </td>
-                          <td style={{ padding: "12px 16px", fontWeight: 700, color: "#0f172a" }}>{u.fullName}</td>
+                          <td style={{ padding: "12px 16px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                              <AuthenticatedAvatar url={u.profilePictureUrl} name={u.fullName} size={36} />
+                              <span style={{ fontWeight: 700, color: "#0f172a" }}>{u.fullName}</span>
+                            </div>
+                          </td>
                           <td style={{ padding: "12px 16px", fontWeight: 600 }}>{u.phone}</td>
                           <td style={{ padding: "12px 16px", color: "#64748b" }}>{u.email || "-"}</td>
                           <td style={{ padding: "12px 16px" }}>
@@ -2816,6 +2909,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
                           </td>
                           <td style={{ padding: "12px 16px", color: "#64748b" }}>
                             {new Date(u.createdAt).toLocaleDateString()}
+                          </td>
+                          <td style={{ padding: "12px 16px", textAlign: "right" }}>
+                            {!isAdmin && ((u.role === "PATIENT" && hasPermission("patients:request_deactivate")) || (u.role === "NURSE" && hasPermission("nurses:request_deactivate"))) ? (
+                              <button
+                                onClick={() => {
+                                  setDeactivationTarget({
+                                    id: u.id,
+                                    name: u.fullName,
+                                    role: u.role as "PATIENT" | "NURSE",
+                                    phone: u.phone,
+                                    uniqueId: u.uniqueId,
+                                  });
+                                  setShowDeactivationModal(true);
+                                }}
+                                style={{
+                                  background: "#FEF2F2",
+                                  border: "1px solid #FECACA",
+                                  color: "#DC2626",
+                                  padding: "4px 10px",
+                                  borderRadius: "6px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                  transition: "all 0.15s",
+                                }}
+                                title={t("Request Account Deactivation", "অ্যাকাউন্ট নিষ্ক্রিয়করণের অনুরোধ")}
+                              >
+                                ⚠️ {t("Request Deactivation", "নিষ্ক্রিয়করণ অনুরোধ")}
+                              </button>
+                            ) : (
+                              <span style={{ color: "#CBD5E1", fontSize: "12px" }}>—</span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -3022,6 +3147,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
               )}
               </div>
             </div>
+          )}
+
+          {/* TAB: ACCOUNT DEACTIVATION REQUESTS (ADMIN REVIEW OR EMPLOYEE SUBMISSION) */}
+          {activeTab === "deactivation-requests" && (
+            isAdmin ? (
+              <AdminDeactivationReviewTab
+                lang={lang}
+                onAccountDeactivated={() => {
+                  loadStats();
+                  loadUsers();
+                  loadLogs();
+                }}
+              />
+            ) : (
+              <EmployeeDeactivationTab
+                lang={lang}
+                hasPatientPermission={hasPermission("patients:request_deactivate")}
+                hasNursePermission={hasPermission("nurses:request_deactivate")}
+                availablePatients={patients}
+                availableNurses={nurses}
+              />
+            )
           )}
         </>
       )}
@@ -4176,29 +4323,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-                <div
-                  style={{
-                    width: "48px",
-                    height: "48px",
-                    borderRadius: "50%",
-                    background: "#14B8A6",
-                    color: "#042F2E",
-                    fontWeight: 800,
-                    fontSize: "18px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    overflow: "hidden",
-                    border: "2px solid #5EEAD4",
-                    flexShrink: 0,
-                  }}
-                >
-                  {selectedApp.photoUrl && selectedApp.photoUrl.startsWith("data:image/") ? (
-                    <img src={selectedApp.photoUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                  ) : (
-                    selectedApp.fullName ? selectedApp.fullName.charAt(0).toUpperCase() : "N"
-                  )}
-                </div>
+                <AuthenticatedAvatar
+                  url={selectedApp.photoUrl}
+                  name={selectedApp.fullName || "Nurse"}
+                  size={48}
+                  style={{ border: "2px solid #5EEAD4" }}
+                />
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                     <h2 style={{ margin: 0, fontSize: "20px", fontWeight: 800, color: "#ffffff" }}>
@@ -5311,6 +5441,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ currentUser, onClose, 
             </div>
           </div>
         </div>
+      )}
+
+      {/* Staff Profile & Photo Management Modal */}
+      {showStaffProfileModal && userState.role === "EMPLOYEE" && (
+        <StaffProfileModal
+          isOpen={showStaffProfileModal}
+          onClose={() => setShowStaffProfileModal(false)}
+          currentUser={userState}
+          onUserUpdated={handleUserUpdated}
+          lang={lang}
+        />
+      )}
+
+      {/* Employee Deactivation Request Modal (Launched from Directory action or Tab) */}
+      {showDeactivationModal && (
+        <RequestDeactivationModal
+          isOpen={showDeactivationModal}
+          onClose={() => {
+            setShowDeactivationModal(false);
+            setDeactivationTarget(null);
+          }}
+          onSuccess={() => {
+            setActiveTab("deactivation-requests");
+          }}
+          lang={lang}
+          hasPatientPermission={hasPermission("patients:request_deactivate")}
+          hasNursePermission={hasPermission("nurses:request_deactivate")}
+          preselectedTarget={deactivationTarget}
+          availablePatients={patients}
+          availableNurses={nurses}
+        />
       )}
     </div>
   );

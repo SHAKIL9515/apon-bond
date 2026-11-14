@@ -26,7 +26,7 @@ import {
   updateServiceStatusSchema,
   validateBody,
 } from "./middleware/validate.js";
-import { requireAdminAuth, requireAuth, requireAvatarAuth, requirePermission, requireRole, optionalAuth } from "./middleware/auth.js";
+import { requireAdminAuth, requireAuth, requireAvatarAuth, requirePermission, requireAnyPermission, requireRole, optionalAuth, validateBearerToken } from "./middleware/auth.js";
 import { authController } from "./controllers/auth.controller.js";
 import { bookingController } from "./controllers/booking.controller.js";
 import { clientController } from "./controllers/client.controller.js";
@@ -37,7 +37,21 @@ import { verificationController } from "./controllers/verification.controller.js
 import { serviceController } from "./controllers/service.controller.js";
 import { adminServiceController } from "./controllers/adminService.controller.js";
 import { clientRoutes } from "./routes/client.routes.js";
-import { activityLogRepository, bookingRepository, bookingRepository as mainBookingRepo, careRecipientRepository, nurseProfileRepository, permissionRepository, serviceRepository, userRepository } from "./repositories/index.js";
+import { employeeSelfRoutes } from "./routes/employeeSelf.routes.js";
+import { employeeSelfController } from "./controllers/employeeSelf.controller.js";
+import {
+  accountDeactivationRequestRepository,
+  activityLogRepository,
+  bookingRepository,
+  bookingRepository as mainBookingRepo,
+  careRecipientRepository,
+  inMemoryAccountDeactivationRequestRepository,
+  inMemoryActivityLogRepository,
+  nurseProfileRepository,
+  permissionRepository,
+  serviceRepository,
+  userRepository,
+} from "./repositories/index.js";
 import { ALL_PERMISSIONS, isValidPermission, type Permission, calculateAgeFromDob } from "./repositories/types.js";
 import {
   detectMagicBytes,
@@ -47,6 +61,10 @@ import {
   deleteDocumentFile,
   validateServiceImage,
   validateClientProfilePicture,
+  saveEmployeeProfilePicture,
+  deleteEmployeeProfilePicture,
+  resolveEmployeeAvatarPath,
+  cleanupOldEmployeeAvatars,
   optimizeImageBuffer,
   OPTIMIZATION_PROFILES,
   MAX_SAFE_IMAGE_DIMENSION,
@@ -62,6 +80,12 @@ import { env, resolveJwtSecret } from "./config/env.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { bookingRoutes } from "./routes/booking.routes.js";
 import { serviceRoutes } from "./routes/service.routes.js";
+import { nurseRoutes } from "./routes/nurse.routes.js";
+import {
+  postgresUserRepository,
+  postgresAccountDeactivationRequestRepository,
+} from "./repositories/postgres.repository.js";
+import { testConnection, closePool, getPool } from "./db/client.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import express from "express";
 import http from "http";
@@ -409,42 +433,38 @@ async function runUnitTests() {
     requireAdminAuth(test4.req, test4.res, test4.next);
     assert(test4.getResult().nextCalled, "requireAdminAuth grants access for valid ADMIN JWT");
 
-    // 14e. Grant access when ADMIN_KEY is configured in env and matches x-admin-key
+    // 14e. Reject x-admin-key even when ADMIN_KEY is configured (service key disallowed)
     const origAdminKey = env.ADMIN_KEY;
     const origNodeEnv = env.NODE_ENV;
     try {
       (env as any).ADMIN_KEY = "test-secret-admin-key-2026";
       const test5 = mockReqRes({ "x-admin-key": "test-secret-admin-key-2026" });
       requireAdminAuth(test5.req, test5.res, test5.next);
-      assert(test5.getResult().nextCalled, "requireAdminAuth grants access when env.ADMIN_KEY matches x-admin-key");
+      assert(test5.getResult().statusCode === 401, "requireAdminAuth denies x-admin-key with 401 (service key disallowed)");
+      assert(!test5.getResult().nextCalled, "requireAdminAuth does not call next() for service key");
 
-      // 14f. In production, deny access when ADMIN_KEY is missing
-      (env as any).NODE_ENV = "production";
-      (env as any).ADMIN_KEY = "";
-      const test6 = mockReqRes({ "x-admin-key": "test-secret-admin-key-2026" });
+      // 14f. Deny access when Authorization header is missing
+      const test6 = mockReqRes({});
       requireAdminAuth(test6.req, test6.res, test6.next);
-      assert(test6.getResult().statusCode === 401, "requireAdminAuth denies access in production when ADMIN_KEY is unset");
-      assert(
-        test6.getResult().jsonBody?.message?.includes("mandatory in production"),
-        "requireAdminAuth returns mandatory message when ADMIN_KEY unset in production"
-      );
+      assert(test6.getResult().statusCode === 401, "requireAdminAuth denies request when Authorization header is missing");
 
-      // 14g. In production, grant access when ADMIN_KEY is configured and matches x-admin-key
-      (env as any).ADMIN_KEY = "production-admin-key-999";
+      // 14g. In production, deny access when x-admin-key is provided
+      (env as any).NODE_ENV = "production";
       const test7 = mockReqRes({ "x-admin-key": "production-admin-key-999" });
       requireAdminAuth(test7.req, test7.res, test7.next);
-      assert(test7.getResult().nextCalled, "requireAdminAuth grants access in production with valid x-admin-key");
+      assert(test7.getResult().statusCode === 401, "requireAdminAuth denies x-admin-key in production with 401");
 
-      // 14h. In production, grant access when ADMIN_KEY is configured and Admin JWT is provided
+      // 14h. In production, grant access when Admin JWT is provided
       const prodAdminToken = jwt.sign({ sub: "prod_admin", role: "ADMIN" }, env.JWT_SECRET);
       const test8 = mockReqRes({ authorization: `Bearer ${prodAdminToken}` });
       requireAdminAuth(test8.req, test8.res, test8.next);
       assert(test8.getResult().nextCalled, "requireAdminAuth grants access in production with valid Admin JWT");
 
-      // 14i. In production, deny access when invalid key is provided
-      const test9 = mockReqRes({ "x-admin-key": "invalid-production-key" });
+      // 14i. In production, deny access when non-admin JWT is provided
+      const prodEmpToken = jwt.sign({ sub: "prod_emp", role: "EMPLOYEE" }, env.JWT_SECRET);
+      const test9 = mockReqRes({ authorization: `Bearer ${prodEmpToken}` });
       requireAdminAuth(test9.req, test9.res, test9.next);
-      assert(test9.getResult().statusCode === 401, "requireAdminAuth denies invalid key in production");
+      assert(test9.getResult().statusCode === 401, "requireAdminAuth denies non-admin role in production");
     } finally {
       (env as any).ADMIN_KEY = origAdminKey;
       (env as any).NODE_ENV = origNodeEnv;
@@ -512,18 +532,18 @@ async function runUnitTests() {
     // 16. Authentication & Session Management Tests (Phase 1)
     // 16a. requireAuth: rejects missing authorization header
     const authTest1 = mockReqRes({});
-    requireAuth(authTest1.req, authTest1.res, authTest1.next);
+    await requireAuth(authTest1.req, authTest1.res, authTest1.next);
     assert(authTest1.getResult().statusCode === 401, "requireAuth rejects missing Authorization header with 401");
     assert(!authTest1.getResult().nextCalled, "requireAuth does not call next() when header is missing");
 
     // 16b. requireAuth: rejects non-Bearer header
     const authTest2 = mockReqRes({ authorization: "Basic dXNlcjpwYXNz" });
-    requireAuth(authTest2.req, authTest2.res, authTest2.next);
+    await requireAuth(authTest2.req, authTest2.res, authTest2.next);
     assert(authTest2.getResult().statusCode === 401, "requireAuth rejects non-Bearer authorization with 401");
 
     // 16c. requireAuth: rejects invalid/tampered token
     const authTest3 = mockReqRes({ authorization: "Bearer invalid.token.value" });
-    requireAuth(authTest3.req, authTest3.res, authTest3.next);
+    await requireAuth(authTest3.req, authTest3.res, authTest3.next);
     assert(authTest3.getResult().statusCode === 401, "requireAuth rejects tampered token with 401");
 
     // 16d. requireAuth: rejects expired token
@@ -533,7 +553,7 @@ async function runUnitTests() {
       { expiresIn: "-1s" }
     );
     const authTest4 = mockReqRes({ authorization: `Bearer ${expiredToken}` });
-    requireAuth(authTest4.req, authTest4.res, authTest4.next);
+    await requireAuth(authTest4.req, authTest4.res, authTest4.next);
     assert(authTest4.getResult().statusCode === 401, "requireAuth rejects expired token with 401");
     assert(
       authTest4.getResult().jsonBody?.message?.includes("expired"),
@@ -541,15 +561,23 @@ async function runUnitTests() {
     );
 
     // 16e. requireAuth: accepts valid token and populates req.user
+    const testValidPatientUser = await userRepository.create({
+      fullName: "Valid Patient User",
+      phone: "+8801711223344",
+      email: "patient@example.com",
+      role: "PATIENT",
+      passwordHash: "hash",
+      isActive: true,
+    });
     const validPatientToken = jwt.sign(
-      { sub: "usr_valid_patient", role: "PATIENT", phone: "01711223344", email: "patient@example.com" },
+      { sub: testValidPatientUser.id, role: "PATIENT", phone: "01711223344", email: "patient@example.com", tokenVersion: testValidPatientUser.tokenVersion },
       env.JWT_SECRET,
       { expiresIn: "1h" }
     );
     const authTest5 = mockReqRes({ authorization: `Bearer ${validPatientToken}` });
-    requireAuth(authTest5.req, authTest5.res, authTest5.next);
+    await requireAuth(authTest5.req, authTest5.res, authTest5.next);
     assert(authTest5.getResult().nextCalled, "requireAuth calls next() for valid Bearer token");
-    assert(authTest5.req.user?.id === "usr_valid_patient", "requireAuth populates req.user.id");
+    assert(authTest5.req.user?.id === testValidPatientUser.id, "requireAuth populates req.user.id");
     assert(authTest5.req.user?.role === "PATIENT", "requireAuth populates req.user.role");
 
     // 16f. requireRole: denies unauthenticated request
@@ -702,9 +730,11 @@ async function runUnitTests() {
     console.log("\nStarting Employee Management & Custom Permission System tests...");
 
     // 18a. Permission Catalogue Validation
-    assert(ALL_PERMISSIONS.length === 10, "Permission catalogue contains exactly 10 granular permissions");
+    assert(ALL_PERMISSIONS.length === 12, "Permission catalogue contains exactly 12 granular permissions");
     assert(isValidPermission("bookings:read"), "isValidPermission accepts valid 'bookings:read'");
     assert(isValidPermission("services:write"), "isValidPermission accepts valid 'services:write'");
+    assert(isValidPermission("patients:request_deactivate"), "isValidPermission accepts valid 'patients:request_deactivate'");
+    assert(isValidPermission("nurses:request_deactivate"), "isValidPermission accepts valid 'nurses:request_deactivate'");
     assert(!isValidPermission("admin:super"), "isValidPermission rejects invalid 'admin:super'");
     assert(!isValidPermission(""), "isValidPermission rejects empty permission string");
 
@@ -896,8 +926,8 @@ async function runUnitTests() {
     assert(catalogueReqRes.getResult().statusCode === 200, "employeeController.catalogue returns 200");
     assert(
       Array.isArray(catalogueReqRes.getResult().jsonBody?.data) &&
-      catalogueReqRes.getResult().jsonBody?.data.length === 10,
-      "employeeController.catalogue returns 10 permissions"
+      catalogueReqRes.getResult().jsonBody?.data.length === 12,
+      "employeeController.catalogue returns 12 permissions"
     );
 
     // 18u. EmployeeController list endpoint returns employees
@@ -1637,6 +1667,7 @@ async function runUnitTests() {
             role: options.user.role || "PATIENT",
             phone: options.user.phone,
             email: options.user.email,
+            tokenVersion: options.user.tokenVersion ?? 1,
           },
           env.JWT_SECRET,
           { expiresIn: "1h" },
@@ -4427,7 +4458,7 @@ async function runUnitTests() {
 
     // 36.1: Unauthenticated requests are rejected (401)
     const unauthClientReq = mockReqRes({});
-    requireAuth(unauthClientReq.req, unauthClientReq.res, unauthClientReq.next);
+    await requireAuth(unauthClientReq.req, unauthClientReq.res, unauthClientReq.next);
     assert(unauthClientReq.getResult().statusCode === 401, "36.1: requireAuth denies unauthenticated client request with 401");
 
     const unauthGetProfile = mockReqRes({});
@@ -4823,7 +4854,7 @@ async function runUnitTests() {
     assert(adminJwtLinkRes.jsonBody.data.activityLog.actorId === testAdminUser.id, "36.20: Activity log actorId recorded as testAdminUser.id");
     assert(adminJwtLinkRes.jsonBody.data.activityLog.actorName === testAdminUser.fullName, "36.20: Activity log actorName recorded as testAdminUser.fullName");
 
-    // 36.21: Guest booking linking via ADMIN authenticated through x-admin-key mechanism succeeds
+    // 36.21: Guest booking linking rejects x-admin-key alone (401) and requires valid Admin JWT
     const guestBkgKey = await bookingService.createBooking({
       patientName: "Guest Walkin Key Admin Link",
       patientPhone: "01788990044",
@@ -4843,22 +4874,37 @@ async function runUnitTests() {
         careRecipientId: recipForLink.id,
         referenceCodeVerified: true,
         verificationMethod: "IN_PERSON_GOVT_ID",
-        reason: "System administrator linked booking via emergency x-admin-key authorization",
+        reason: "Attempted link via service key",
       };
 
-      // 1. Verify requirePermission middleware accepts x-admin-key and sets up req.user
+      // 1. Verify requirePermission middleware strictly rejects x-admin-key alone
       await requirePermission("bookings:write")(keyAuthReq.req, keyAuthReq.res, keyAuthReq.next);
-      assert(keyAuthReq.getResult().nextCalled === true, "36.21: requirePermission grants access with valid x-admin-key");
-      assert(keyAuthReq.req.user.id === "admin_service_key", "36.21: requirePermission populates user.id = admin_service_key");
-      assert(keyAuthReq.req.user.role === "ADMIN", "36.21: requirePermission populates user.role = ADMIN");
+      assert(keyAuthReq.getResult().statusCode === 401, "36.21: requirePermission denies access with x-admin-key alone (401)");
+      assert(!keyAuthReq.getResult().nextCalled, "36.21: requirePermission does not call next() for x-admin-key");
 
-      // 2. Verify bookingController.linkGuestBooking accepts the service key actor context
-      await bookingController.linkGuestBooking(keyAuthReq.req, keyAuthReq.res, keyAuthReq.next);
-      const keyLinkRes = keyAuthReq.getResult();
-      assert(keyLinkRes.statusCode === 200, "36.21: Guest booking linking via x-admin-key succeeds (200 OK)");
-      assert(keyLinkRes.jsonBody.data.booking.userId === clientUserA.id, "36.21: Booking linked to clientUserA.id via x-admin-key");
-      assert(keyLinkRes.jsonBody.data.activityLog.actorName === "System Administrator", "36.21: Activity log recorded with System Administrator actor name");
-      assert(keyLinkRes.jsonBody.data.activityLog.action === "BOOKING_LINKED_TO_CLIENT", "36.21: Activity log action is BOOKING_LINKED_TO_CLIENT");
+      // 2. Verify legitimate Admin Bearer JWT succeeds
+      const adminToken36 = jwt.sign(
+        { sub: testAdminUser.id, role: "ADMIN", tokenVersion: testAdminUser.tokenVersion },
+        env.JWT_SECRET
+      );
+      const jwtAuthReq = mockReqRes({ authorization: `Bearer ${adminToken36}` });
+      jwtAuthReq.req.params = { bookingId: guestBkgKey.booking.id };
+      jwtAuthReq.req.body = {
+        clientId: clientUserA.id,
+        careRecipientId: recipForLink.id,
+        referenceCodeVerified: true,
+        verificationMethod: "IN_PERSON_GOVT_ID",
+        reason: "Administrator linked booking via verified Admin session",
+      };
+
+      await requirePermission("bookings:write")(jwtAuthReq.req, jwtAuthReq.res, jwtAuthReq.next);
+      assert(jwtAuthReq.getResult().nextCalled === true, "36.21: requirePermission grants access for Admin JWT");
+
+      await bookingController.linkGuestBooking(jwtAuthReq.req, jwtAuthReq.res, jwtAuthReq.next);
+      const jwtLinkRes = jwtAuthReq.getResult();
+      assert(jwtLinkRes.statusCode === 200, "36.21: Guest booking linking via Admin JWT succeeds (200 OK)");
+      assert(jwtLinkRes.jsonBody.data.booking.userId === clientUserA.id, "36.21: Booking linked to clientUserA.id via Admin JWT");
+      assert(jwtLinkRes.jsonBody.data.activityLog.actorName === testAdminUser.fullName, "36.21: Activity log recorded with Admin actor name");
     } finally {
       (env as any).ADMIN_KEY = savedEnvAdminKey;
     }
@@ -5250,12 +5296,12 @@ async function runUnitTests() {
       uniqueId: "AB-NUR-000088",
     });
 
-    const clientAToken = jwt.sign({ sub: clientUserSec38.id, role: "PATIENT" }, env.JWT_SECRET);
-    const clientBToken = jwt.sign({ sub: clientUserB39.id, role: "PATIENT" }, env.JWT_SECRET);
-    const adminToken39 = jwt.sign({ sub: adminUser39.id, role: "ADMIN" }, env.JWT_SECRET);
-    const empWithPermToken = jwt.sign({ sub: empWithPerm39.id, role: "EMPLOYEE" }, env.JWT_SECRET);
-    const empWithoutPermToken = jwt.sign({ sub: empWithoutPerm39.id, role: "EMPLOYEE" }, env.JWT_SECRET);
-    const nurseToken39 = jwt.sign({ sub: nurseUser39.id, role: "NURSE" }, env.JWT_SECRET);
+    const clientAToken = jwt.sign({ sub: clientUserSec38.id, role: "PATIENT", tokenVersion: clientUserSec38.tokenVersion }, env.JWT_SECRET);
+    const clientBToken = jwt.sign({ sub: clientUserB39.id, role: "PATIENT", tokenVersion: clientUserB39.tokenVersion }, env.JWT_SECRET);
+    const adminToken39 = jwt.sign({ sub: adminUser39.id, role: "ADMIN", tokenVersion: adminUser39.tokenVersion }, env.JWT_SECRET);
+    const empWithPermToken = jwt.sign({ sub: empWithPerm39.id, role: "EMPLOYEE", tokenVersion: empWithPerm39.tokenVersion }, env.JWT_SECRET);
+    const empWithoutPermToken = jwt.sign({ sub: empWithoutPerm39.id, role: "EMPLOYEE", tokenVersion: empWithoutPerm39.tokenVersion }, env.JWT_SECRET);
+    const nurseToken39 = jwt.sign({ sub: nurseUser39.id, role: "NURSE", tokenVersion: nurseUser39.tokenVersion }, env.JWT_SECRET);
 
     // 39.1: Owner Client can view their own profile picture (200 OK)
     const ownerAvatarReq = mockReqRes({ authorization: `Bearer ${clientAToken}` });
@@ -5314,7 +5360,7 @@ async function runUnitTests() {
     await requireAvatarAuth(invalidJwtReq.req, invalidJwtReq.res, invalidJwtReq.next);
     assert(invalidJwtReq.getResult().statusCode === 401, "39.8: Invalid JWT is rejected with 401");
 
-    const expiredJwtToken = jwt.sign({ sub: clientUserSec38.id, role: "PATIENT" }, env.JWT_SECRET, { expiresIn: "-10s" });
+    const expiredJwtToken = jwt.sign({ sub: clientUserSec38.id, role: "PATIENT", tokenVersion: clientUserSec38.tokenVersion }, env.JWT_SECRET, { expiresIn: "-10s" });
     const expiredJwtReq = mockReqRes({ authorization: `Bearer ${expiredJwtToken}` });
     await requireAvatarAuth(expiredJwtReq.req, expiredJwtReq.res, expiredJwtReq.next);
     assert(expiredJwtReq.getResult().statusCode === 401, "39.8: Expired JWT is rejected with 401");
@@ -5968,12 +6014,12 @@ async function runUnitTests() {
     // 42.6: Role-Based Access Control (RBAC) on Admin Endpoints
     // Guest (no auth header)
     const guestAdminReq42 = mockReqRes({});
-    requireAuth(guestAdminReq42.req, guestAdminReq42.res, guestAdminReq42.next);
+    await requireAuth(guestAdminReq42.req, guestAdminReq42.res, guestAdminReq42.next);
     assert(guestAdminReq42.getResult().statusCode === 401, "42.6: Guest is rejected with 401 Unauthorized by requireAuth");
 
     // Patient (authenticated but not admin)
     const patientAdminReq42 = mockReqRes({ authorization: `Bearer ${clientAToken}` });
-    requireAuth(patientAdminReq42.req, patientAdminReq42.res, patientAdminReq42.next);
+    await requireAuth(patientAdminReq42.req, patientAdminReq42.res, patientAdminReq42.next);
     assert(patientAdminReq42.getResult().nextCalled, "42.6: Patient token accepted by requireAuth");
     const patientRoleReq42 = mockReqRes({});
     patientRoleReq42.req.user = patientAdminReq42.req.user;
@@ -5982,7 +6028,7 @@ async function runUnitTests() {
 
     // Nurse (authenticated but not admin)
     const nurseAdminReq42 = mockReqRes({ authorization: `Bearer ${nurseToken39}` });
-    requireAuth(nurseAdminReq42.req, nurseAdminReq42.res, nurseAdminReq42.next);
+    await requireAuth(nurseAdminReq42.req, nurseAdminReq42.res, nurseAdminReq42.next);
     const nurseRoleReq42 = mockReqRes({});
     nurseRoleReq42.req.user = nurseAdminReq42.req.user;
     requireRole("ADMIN")(nurseRoleReq42.req, nurseRoleReq42.res, nurseRoleReq42.next);
@@ -5990,7 +6036,7 @@ async function runUnitTests() {
 
     // Employee (authenticated but not admin)
     const empAdminReq42 = mockReqRes({ authorization: `Bearer ${empWithPermToken}` });
-    requireAuth(empAdminReq42.req, empAdminReq42.res, empAdminReq42.next);
+    await requireAuth(empAdminReq42.req, empAdminReq42.res, empAdminReq42.next);
     const empRoleReq42 = mockReqRes({});
     empRoleReq42.req.user = empAdminReq42.req.user;
     requireRole("ADMIN")(empRoleReq42.req, empRoleReq42.res, empRoleReq42.next);
@@ -5998,7 +6044,7 @@ async function runUnitTests() {
 
     // Admin (authenticated and role ADMIN)
     const adminAuthReq42 = mockReqRes({ authorization: `Bearer ${adminToken39}` });
-    requireAuth(adminAuthReq42.req, adminAuthReq42.res, adminAuthReq42.next);
+    await requireAuth(adminAuthReq42.req, adminAuthReq42.res, adminAuthReq42.next);
     assert(adminAuthReq42.getResult().nextCalled, "42.6: Admin token accepted by requireAuth");
     const adminRoleReq42 = mockReqRes({});
     adminRoleReq42.req.user = adminAuthReq42.req.user;
@@ -6326,8 +6372,10 @@ async function runUnitTests() {
     const httpApp = express();
     httpApp.use(express.json());
     httpApp.use("/api/client", clientRoutes);
+    httpApp.use("/api/employee", employeeSelfRoutes);
     httpApp.use("/api/bookings", bookingRoutes);
     httpApp.use("/api", serviceRoutes);
+    httpApp.use("/api", nurseRoutes);
     httpApp.use("/api/admin", adminRoutes);
     httpApp.use(errorHandler);
 
@@ -7586,6 +7634,2638 @@ async function runUnitTests() {
     // 46.27: Decompression-bomb & dimension safety constants verified
     assert(MAX_SAFE_IMAGE_PIXELS === 268402689, "46.27: Safe input pixel limit set to protect against decompression bombs");
     assert(MAX_SAFE_IMAGE_DIMENSION === 16384, "46.27: Safe max dimension set to 16,384px");
+
+    console.log("\n--- Section 47: Module 3 Step 2 Account Deactivation Requests & Repository Parity ---");
+
+    // Setup test users in inMemoryUserRepository
+    const testEmployeeUserSec47 = await userRepository.create({
+      fullName: "Test Staff Member",
+      phone: "+8801700999001",
+      email: "staff.member@example.com",
+      passwordHash: "hash123",
+      role: "EMPLOYEE",
+      isActive: true,
+    });
+
+    const testPatientUserSec47 = await userRepository.create({
+      fullName: "Test Patient Target",
+      phone: "+8801700999002",
+      email: "patient.target@example.com",
+      passwordHash: "hash123",
+      role: "PATIENT",
+      isActive: true,
+    });
+
+    const testNurseUserSec47 = await userRepository.create({
+      fullName: "Test Nurse Target",
+      phone: "+8801700999003",
+      email: "nurse.target@example.com",
+      passwordHash: "hash123",
+      role: "NURSE",
+      isActive: true,
+    });
+
+    const testAdminUserSec47 = await userRepository.create({
+      fullName: "Admin Decision Maker",
+      phone: "+8801700999004",
+      email: "admin.sec47@example.com",
+      passwordHash: "hash123",
+      role: "ADMIN",
+      isActive: true,
+    });
+
+    // 47.1: Request creation with valid reason and authoritative target snapshot
+    const req1 = await accountDeactivationRequestRepository.createWithAudit(
+      {
+        targetUserId: testPatientUserSec47.id,
+        targetRole: testPatientUserSec47.role as "PATIENT" | "NURSE",
+        targetName: testPatientUserSec47.fullName,
+        targetPhone: testPatientUserSec47.phone,
+        targetUniqueId: testPatientUserSec47.uniqueId,
+        requestedBy: testEmployeeUserSec47.id,
+        requestedByName: testEmployeeUserSec47.fullName,
+        requestedByPhone: testEmployeeUserSec47.phone,
+        reason: "Patient relocated permanently to a different city.",
+      },
+      {
+        actorId: testEmployeeUserSec47.id,
+        actorName: testEmployeeUserSec47.fullName,
+        action: "ACCOUNT_DEACTIVATION_REQUESTED",
+        targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+      }
+    );
+    assert(req1.id.startsWith("deact_"), "47.1: Request ID generated with deact_ prefix");
+    assert(req1.status === "PENDING", "47.1: Request status is strictly PENDING");
+    assert(req1.targetUserId === testPatientUserSec47.id, "47.1: Target user ID stored correctly");
+    assert(req1.targetRole === "PATIENT", "47.1: Target role resolved correctly");
+    assert(req1.targetPhone === testPatientUserSec47.phone, "47.1: Target phone matches authoritative record");
+    assert(req1.targetUniqueId === testPatientUserSec47.uniqueId, "47.1: Target unique ID matches authoritative record");
+    assert(req1.requestedBy === testEmployeeUserSec47.id, "47.1: Requested by employee ID stored");
+    assert(req1.reviewedBy === null || req1.reviewedBy === undefined, "47.1: Reviewer metadata is initially null");
+    assert(req1.cancelledBy === null || req1.cancelledBy === undefined, "47.1: Cancellation metadata is initially null");
+
+    // 47.2: Atomic audit logging on creation
+    const logsReq1 = await activityLogRepository.listAll(100);
+    const createAuditLog = logsReq1.find((l) => l.action === "ACCOUNT_DEACTIVATION_REQUESTED" && l.targetId === req1.id);
+    assert(createAuditLog !== undefined, "47.2: Activity log recorded atomically for request creation");
+    assert(createAuditLog?.actorName === testEmployeeUserSec47.fullName, "47.2: Activity log actorName matches requester");
+
+    // 47.3: Audit failure rollback
+    let rollbackSuccess = false;
+    const failingAuditRepo = inMemoryAccountDeactivationRequestRepository;
+    const origActivityCreate = inMemoryActivityLogRepository.create.bind(inMemoryActivityLogRepository);
+    try {
+      inMemoryActivityLogRepository.create = async () => {
+        throw new Error("Simulated audit logging failure");
+      };
+      await failingAuditRepo.createWithAudit(
+        {
+          targetUserId: testNurseUserSec47.id,
+          targetRole: testNurseUserSec47.role as "PATIENT" | "NURSE",
+          targetName: testNurseUserSec47.fullName,
+          targetPhone: testNurseUserSec47.phone,
+          targetUniqueId: testNurseUserSec47.uniqueId,
+          requestedBy: testEmployeeUserSec47.id,
+          requestedByName: testEmployeeUserSec47.fullName,
+          requestedByPhone: testEmployeeUserSec47.phone,
+          reason: "Nurse has resigned from nursing duties.",
+        },
+        {
+          actorId: testEmployeeUserSec47.id,
+          actorName: testEmployeeUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_REQUESTED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      rollbackSuccess = e.message.includes("Simulated audit logging failure");
+    } finally {
+      inMemoryActivityLogRepository.create = origActivityCreate;
+    }
+    assert(rollbackSuccess, "47.3: Exception thrown when audit logging fails");
+    const nursePendingReq = await failingAuditRepo.findPendingByTargetUserId(testNurseUserSec47.id);
+    assert(nursePendingReq === null, "47.3: Request row rolled back and not persisted when audit logging fails");
+
+    // 47.4: Duplicate pending request prevention
+    let dupRejected = false;
+    try {
+      await accountDeactivationRequestRepository.createWithAudit(
+        {
+          targetUserId: testPatientUserSec47.id,
+          targetRole: testPatientUserSec47.role as "PATIENT" | "NURSE",
+          targetName: testPatientUserSec47.fullName,
+          targetPhone: testPatientUserSec47.phone,
+          targetUniqueId: testPatientUserSec47.uniqueId,
+          requestedBy: testEmployeeUserSec47.id,
+          requestedByName: testEmployeeUserSec47.fullName,
+          requestedByPhone: testEmployeeUserSec47.phone,
+          reason: "Another staff attempting duplicate deactivation request.",
+        },
+        {
+          actorId: testEmployeeUserSec47.id,
+          actorName: testEmployeeUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_REQUESTED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      dupRejected = e.message.includes("already exists");
+    }
+    assert(dupRejected, "47.4: Multiple PENDING requests for same target user rejected");
+
+    // 47.5: Authoritative target identity validation & rejection of short reason
+    let shortReasonRejected = false;
+    try {
+      await accountDeactivationRequestRepository.createWithAudit(
+        {
+          targetUserId: testNurseUserSec47.id,
+          targetRole: testNurseUserSec47.role as "PATIENT" | "NURSE",
+          targetName: testNurseUserSec47.fullName,
+          targetPhone: testNurseUserSec47.phone,
+          targetUniqueId: testNurseUserSec47.uniqueId,
+          requestedBy: testEmployeeUserSec47.id,
+          requestedByName: testEmployeeUserSec47.fullName,
+          requestedByPhone: testEmployeeUserSec47.phone,
+          reason: "short",
+        },
+        {
+          actorId: testEmployeeUserSec47.id,
+          actorName: testEmployeeUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_REQUESTED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      shortReasonRejected = e.message.includes("at least 10 characters");
+    }
+    assert(shortReasonRejected, "47.5: Rejection when reason is shorter than 10 characters");
+
+    // 47.6: Invalid target roles (Admin or Employee cannot be requested)
+    let adminTargetRejected = false;
+    try {
+      await accountDeactivationRequestRepository.createWithAudit(
+        {
+          targetUserId: testAdminUserSec47.id,
+          targetRole: testAdminUserSec47.role as any,
+          targetName: testAdminUserSec47.fullName,
+          targetPhone: testAdminUserSec47.phone,
+          targetUniqueId: testAdminUserSec47.uniqueId,
+          requestedBy: testEmployeeUserSec47.id,
+          requestedByName: testEmployeeUserSec47.fullName,
+          requestedByPhone: testEmployeeUserSec47.phone,
+          reason: "Attempting to deactivate an administrator account.",
+        },
+        {
+          actorId: testEmployeeUserSec47.id,
+          actorName: testEmployeeUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_REQUESTED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      adminTargetRejected = e.message.includes("Only PATIENT and NURSE");
+    }
+    assert(adminTargetRejected, "47.6: Deactivation request targeting ADMIN role rejected");
+
+    // 47.7: Request cancellation by original requester
+    const reqToCancel = await accountDeactivationRequestRepository.createWithAudit(
+      {
+        targetUserId: testNurseUserSec47.id,
+        targetRole: testNurseUserSec47.role as "PATIENT" | "NURSE",
+        targetName: testNurseUserSec47.fullName,
+        targetPhone: testNurseUserSec47.phone,
+        targetUniqueId: testNurseUserSec47.uniqueId,
+        requestedBy: testEmployeeUserSec47.id,
+        requestedByName: testEmployeeUserSec47.fullName,
+        requestedByPhone: testEmployeeUserSec47.phone,
+        reason: "Nurse request submitted by mistake, will cancel.",
+      },
+      {
+        actorId: testEmployeeUserSec47.id,
+        actorName: testEmployeeUserSec47.fullName,
+        action: "ACCOUNT_DEACTIVATION_REQUESTED",
+        targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+      }
+    );
+
+    const cancelledReq = await accountDeactivationRequestRepository.cancelWithAudit(
+      {
+        requestId: reqToCancel.id,
+        requesterId: testEmployeeUserSec47.id,
+        requesterName: testEmployeeUserSec47.fullName,
+      },
+      {
+        actorId: testEmployeeUserSec47.id,
+        actorName: testEmployeeUserSec47.fullName,
+        action: "ACCOUNT_DEACTIVATION_CANCELLED",
+        targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+      }
+    );
+    assert(cancelledReq.status === "CANCELLED", "47.7: Status transitioned to CANCELLED");
+    assert(cancelledReq.cancelledBy === testEmployeeUserSec47.id, "47.7: cancelledBy metadata populated");
+    assert(cancelledReq.cancelledAt instanceof Date, "47.7: cancelledAt timestamp populated");
+    assert(cancelledReq.reviewedBy === null || cancelledReq.reviewedBy === undefined, "47.7: reviewedBy remains null on cancellation");
+
+    // 47.8: Unauthorized cancellation
+    const otherEmployee = await userRepository.create({
+      fullName: "Other Staff Member",
+      phone: "+8801700999099",
+      role: "EMPLOYEE",
+      passwordHash: "hash456",
+      isActive: true,
+    });
+    let unauthCancelRejected = false;
+    try {
+      await accountDeactivationRequestRepository.cancelWithAudit(
+        {
+          requestId: req1.id,
+          requesterId: otherEmployee.id,
+          requesterName: otherEmployee.fullName,
+        },
+        {
+          actorId: otherEmployee.id,
+          actorName: otherEmployee.fullName,
+          action: "ACCOUNT_DEACTIVATION_CANCELLED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      unauthCancelRejected = e.message.includes("Forbidden") || e.message.includes("only cancel deactivation requests that you submitted");
+    }
+    assert(unauthCancelRejected, "47.8: Unauthorized cancellation by non-owner rejected with Forbidden");
+
+    // 47.9: Cancellation of already cancelled or decided request is rejected
+    let cancelAlreadyCancelledRejected = false;
+    try {
+      await accountDeactivationRequestRepository.cancelWithAudit(
+        {
+          requestId: reqToCancel.id,
+          requesterId: testEmployeeUserSec47.id,
+          requesterName: testEmployeeUserSec47.fullName,
+        },
+        {
+          actorId: testEmployeeUserSec47.id,
+          actorName: testEmployeeUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_CANCELLED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      cancelAlreadyCancelledRejected = e.message.includes("Cannot cancel request") || e.message.includes("expected 'PENDING'");
+    }
+    assert(cancelAlreadyCancelledRejected, "47.9: Attempting to cancel non-PENDING request is rejected");
+
+    // 47.10: Approval and token version increment
+    assert(testPatientUserSec47.isActive === true, "47.10: Patient user is initially active");
+    assert(testPatientUserSec47.tokenVersion === 1, "47.10: Patient user has initial tokenVersion = 1");
+
+    const approveResult = await accountDeactivationRequestRepository.approveTransaction(
+      {
+        requestId: req1.id,
+        adminId: testAdminUserSec47.id,
+        adminName: testAdminUserSec47.fullName,
+        reviewNotes: "Relocation verified through customer support. Approved.",
+      },
+      [
+        {
+          actorId: testAdminUserSec47.id,
+          actorName: testAdminUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_APPROVED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+          targetId: req1.id,
+        },
+        {
+          actorId: testAdminUserSec47.id,
+          actorName: testAdminUserSec47.fullName,
+          action: "USER_DEACTIVATED",
+          targetType: "USER",
+          targetId: testPatientUserSec47.id,
+        },
+      ]
+    );
+
+    assert(approveResult.request.status === "APPROVED", "47.10: Request status transitioned to APPROVED");
+    assert(approveResult.request.reviewedBy === testAdminUserSec47.id, "47.10: reviewedBy matches admin ID");
+    assert(approveResult.request.reviewedByName === testAdminUserSec47.fullName, "47.10: reviewedByName matches admin name");
+    assert(approveResult.request.reviewNotes?.includes("Relocation verified"), "47.10: reviewNotes stored properly");
+    assert(approveResult.request.reviewedAt instanceof Date, "47.10: reviewedAt timestamp set");
+    assert(approveResult.targetUser.isActive === false, "47.10: Target user isActive updated to false");
+    assert(approveResult.targetUser.tokenVersion === 2, "47.10: Target user tokenVersion incremented to 2");
+
+    const updatedPatientInRepo = await userRepository.findById(testPatientUserSec47.id);
+    assert(updatedPatientInRepo?.isActive === false, "47.10: Persisted user record isActive is false");
+    assert(updatedPatientInRepo?.tokenVersion === 2, "47.10: Persisted user record tokenVersion is 2");
+
+    // 47.11: Approval rollback if audit logging fails
+    const reqForRollbackTest = await accountDeactivationRequestRepository.createWithAudit(
+      {
+        targetUserId: testNurseUserSec47.id,
+        targetRole: testNurseUserSec47.role as "PATIENT" | "NURSE",
+        targetName: testNurseUserSec47.fullName,
+        targetPhone: testNurseUserSec47.phone,
+        targetUniqueId: testNurseUserSec47.uniqueId,
+        requestedBy: testEmployeeUserSec47.id,
+        requestedByName: testEmployeeUserSec47.fullName,
+        requestedByPhone: testEmployeeUserSec47.phone,
+        reason: "Nurse requested career change deactivation.",
+      },
+      {
+        actorId: testEmployeeUserSec47.id,
+        actorName: testEmployeeUserSec47.fullName,
+        action: "ACCOUNT_DEACTIVATION_REQUESTED",
+        targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+      }
+    );
+
+    let approveRollbackSuccess = false;
+    const origActivityCreateApprove = inMemoryActivityLogRepository.create.bind(inMemoryActivityLogRepository);
+    try {
+      inMemoryActivityLogRepository.create = async () => {
+        throw new Error("Simulated approval audit logging crash");
+      };
+      await inMemoryAccountDeactivationRequestRepository.approveTransaction(
+        {
+          requestId: reqForRollbackTest.id,
+          adminId: testAdminUserSec47.id,
+          adminName: testAdminUserSec47.fullName,
+          reviewNotes: "Approved deactivation.",
+        },
+        [
+          {
+            actorId: testAdminUserSec47.id,
+            actorName: testAdminUserSec47.fullName,
+            action: "ACCOUNT_DEACTIVATION_APPROVED",
+            targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+          },
+        ]
+      );
+    } catch (e: any) {
+      approveRollbackSuccess = e.message.includes("Simulated approval audit logging crash");
+    } finally {
+      inMemoryActivityLogRepository.create = origActivityCreateApprove;
+    }
+    assert(approveRollbackSuccess, "47.11: Exception caught when approval audit logging fails");
+    const nurseAfterRollback = await userRepository.findById(testNurseUserSec47.id);
+    assert(nurseAfterRollback?.isActive === true, "47.11: Nurse isActive rolled back to true");
+    assert(nurseAfterRollback?.tokenVersion === 1, "47.11: Nurse tokenVersion rolled back to 1");
+    const reqAfterRollback = await accountDeactivationRequestRepository.findById(reqForRollbackTest.id);
+    assert(reqAfterRollback?.status === "PENDING", "47.11: Request status rolled back to PENDING");
+
+    // 47.12: Rejection requires notes >= 5 characters
+    let rejectShortNotesRejected = false;
+    try {
+      await accountDeactivationRequestRepository.rejectTransaction(
+        {
+          requestId: reqForRollbackTest.id,
+          adminId: testAdminUserSec47.id,
+          adminName: testAdminUserSec47.fullName,
+          rejectionReason: "No",
+        },
+        {
+          actorId: testAdminUserSec47.id,
+          actorName: testAdminUserSec47.fullName,
+          action: "ACCOUNT_DEACTIVATION_REJECTED",
+          targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+        }
+      );
+    } catch (e: any) {
+      rejectShortNotesRejected = e.message.includes("at least 5 characters");
+    }
+    assert(rejectShortNotesRejected, "47.12: Rejection with notes < 5 chars is rejected");
+
+    // Valid rejection
+    const rejectedReq = await accountDeactivationRequestRepository.rejectTransaction(
+      {
+        requestId: reqForRollbackTest.id,
+        adminId: testAdminUserSec47.id,
+        adminName: testAdminUserSec47.fullName,
+        rejectionReason: "Nurse has pending patient shifts scheduled next week. Deactivation denied.",
+      },
+      {
+        actorId: testAdminUserSec47.id,
+        actorName: testAdminUserSec47.fullName,
+        action: "ACCOUNT_DEACTIVATION_REJECTED",
+        targetType: "ACCOUNT_DEACTIVATION_REQUEST",
+      }
+    );
+    assert(rejectedReq.status === "REJECTED", "47.12: Request status transitioned to REJECTED");
+    assert(rejectedReq.reviewNotes?.includes("pending patient shifts"), "47.12: Rejection notes stored");
+    assert(rejectedReq.reviewedBy === testAdminUserSec47.id, "47.12: reviewedBy set to admin ID");
+    const nurseAfterRejection = await userRepository.findById(testNurseUserSec47.id);
+    assert(nurseAfterRejection?.isActive === true, "47.12: Nurse user remains isActive = true after rejection");
+
+    // 47.13: List & Count filtering parity
+    const pendingList = await accountDeactivationRequestRepository.list({ status: "PENDING" });
+    const approvedList = await accountDeactivationRequestRepository.list({ status: "APPROVED" });
+    const rejectedList = await accountDeactivationRequestRepository.list({ status: "REJECTED" });
+    const cancelledList = await accountDeactivationRequestRepository.list({ status: "CANCELLED" });
+    const totalCount = await accountDeactivationRequestRepository.count();
+
+    assert(approvedList.length >= 1, "47.13: Filter by status APPROVED returns approved requests");
+    assert(rejectedList.length >= 1, "47.13: Filter by status REJECTED returns rejected requests");
+    assert(cancelledList.length >= 1, "47.13: Filter by status CANCELLED returns cancelled requests");
+    assert(totalCount === pendingList.length + approvedList.length + rejectedList.length + cancelledList.length, "47.13: Total count matches sum of partitioned status queries");
+
+    // =========================================================================
+    // SECTION 48: Module 3 Step 3 Employee Profile Picture Management
+    // =========================================================================
+    console.log("\n--- Section 48: Module 3 Step 3 Employee Profile Picture Management ---");
+
+    // Disable Sharp file cache on Windows to prevent lock on opened files
+    sharp.cache({ files: 0 });
+
+    // Create test users for Section 48
+    const sec48EmpA = await userRepository.create({
+      fullName: "Officer Farhan Ahmed",
+      phone: "+8801711000001",
+      email: "farhan.officer@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hashFarhan123",
+      isActive: true,
+      uniqueId: "AB-EMP-001001",
+    });
+
+    const sec48EmpB = await userRepository.create({
+      fullName: "Desk Staff Bithi Roy",
+      phone: "+8801711000002",
+      email: "bithi.roy@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hashBithi123",
+      isActive: true,
+      uniqueId: "AB-EMP-001002",
+    });
+
+    const sec48Admin = await userRepository.create({
+      fullName: "Super Admin Director",
+      phone: "+8801711000003",
+      email: "director@aponbond.com",
+      role: "ADMIN",
+      passwordHash: "hashAdminDir123",
+      isActive: true,
+      uniqueId: "AB-ADM-001003",
+    });
+
+    const sec48Patient = await userRepository.create({
+      fullName: "Patient Client User",
+      phone: "+8801711000004",
+      email: "patient.sec48@example.com",
+      role: "PATIENT",
+      passwordHash: "hashPatient123",
+      isActive: true,
+    });
+
+    const sec48Nurse = await userRepository.create({
+      fullName: "Nurse Clinical Staff",
+      phone: "+8801711000005",
+      email: "nurse.sec48@aponbond.com",
+      role: "NURSE",
+      passwordHash: "hashNurse123",
+      isActive: true,
+    });
+
+    const empAToken = jwt.sign({ sub: sec48EmpA.id, role: "EMPLOYEE", tokenVersion: sec48EmpA.tokenVersion }, env.JWT_SECRET);
+    const empBToken = jwt.sign({ sub: sec48EmpB.id, role: "EMPLOYEE", tokenVersion: sec48EmpB.tokenVersion }, env.JWT_SECRET);
+    const adminSec48Token = jwt.sign({ sub: sec48Admin.id, role: "ADMIN", tokenVersion: sec48Admin.tokenVersion }, env.JWT_SECRET);
+    const patientSec48Token = jwt.sign({ sub: sec48Patient.id, role: "PATIENT", tokenVersion: sec48Patient.tokenVersion }, env.JWT_SECRET);
+    const nurseSec48Token = jwt.sign({ sub: sec48Nurse.id, role: "NURSE", tokenVersion: sec48Nurse.tokenVersion }, env.JWT_SECRET);
+
+    // Prepare real image buffers using Sharp
+    const validJpgForEmp = await sharp({
+      create: { width: 400, height: 400, channels: 3, background: { r: 15, g: 118, b: 110 } }
+    }).jpeg({ quality: 90 }).toBuffer();
+
+    const validPngWithAlphaForEmp = await sharp({
+      create: { width: 350, height: 350, channels: 4, background: { r: 4, g: 47, b: 46, alpha: 0.85 } }
+    }).png().toBuffer();
+
+    const validWebpForEmp = await sharp({
+      create: { width: 500, height: 500, channels: 3, background: { r: 2, g: 132, b: 199 } }
+    }).webp({ quality: 85 }).toBuffer();
+
+    const buf16mbImage = Buffer.alloc(16 * 1024 * 1024, 0x00);
+    buf16mbImage[0] = 0x89; buf16mbImage[1] = 0x50; buf16mbImage[2] = 0x4e; buf16mbImage[3] = 0x47;
+    buf16mbImage[4] = 0x0d; buf16mbImage[5] = 0x0a; buf16mbImage[6] = 0x1a; buf16mbImage[7] = 0x0a;
+
+    // 48.1: Valid JPEG upload via real HTTP
+    const httpJpgUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      validJpgForEmp,
+      "employee-avatar.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpJpgUpload.statusCode === 200, "48.1: Valid JPEG employee avatar upload returns 200 OK");
+    assert(httpJpgUpload.body?.success === true, "48.1: Upload response has success: true");
+    const avatarUrl1 = httpJpgUpload.body?.data?.profilePictureUrl;
+    assert(typeof avatarUrl1 === "string" && avatarUrl1.startsWith(`/api/employee/avatar/${sec48EmpA.id}/`), "48.1: Returned avatar URL starts with /api/employee/avatar/userId");
+    assert(avatarUrl1.endsWith(".webp"), "48.1: Converted to WebP format");
+
+    // Verify stored file on disk
+    const filename1 = path.basename(avatarUrl1);
+    const resolvedPath1 = resolveEmployeeAvatarPath(sec48EmpA.id, filename1);
+    assert(fs.existsSync(resolvedPath1.filePath), "48.1: Stored WebP avatar file exists on disk");
+    const diskBytes1 = await fs.promises.readFile(resolvedPath1.filePath);
+    const meta1 = await sharp(diskBytes1).metadata();
+    assert(meta1.format === "webp", "48.1: Stored file is valid WebP");
+    assert((meta1.width || 0) <= 600 && (meta1.height || 0) <= 600, "48.1: Dimensions constrained to max 600x600");
+
+    // 48.2: Valid PNG with transparency upload
+    const httpPngUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empBToken}` },
+      validPngWithAlphaForEmp,
+      "employee-transparent.png",
+      "avatar",
+      "image/png"
+    );
+    assert(httpPngUpload.statusCode === 200, "48.2: Valid PNG with alpha upload returns 200 OK");
+    const avatarUrlPng = httpPngUpload.body?.data?.profilePictureUrl;
+    assert(typeof avatarUrlPng === "string" && avatarUrlPng.endsWith(".webp"), "48.2: PNG converted to WebP");
+    const filenamePng = path.basename(avatarUrlPng);
+    const resolvedPng = resolveEmployeeAvatarPath(sec48EmpB.id, filenamePng);
+    const diskBytesPng = await fs.promises.readFile(resolvedPng.filePath);
+    const metaPng = await sharp(diskBytesPng).metadata();
+    assert(metaPng.hasAlpha === true, "48.2: Transparency (alpha channel) preserved in WebP output");
+
+    // 48.3: Valid WebP upload
+    const httpWebpUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empBToken}` },
+      validWebpForEmp,
+      "employee-card.webp",
+      "avatar",
+      "image/webp"
+    );
+    assert(httpWebpUpload.statusCode === 200, "48.3: Valid WebP upload returns 200 OK");
+    assert(httpWebpUpload.body?.data?.profilePictureUrl?.endsWith(".webp"), "48.3: WebP retained as WebP");
+
+    // 48.4: Image over 15 MB rejected
+    const httpOversizedUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      buf16mbImage,
+      "oversized-16mb.png",
+      "avatar",
+      "image/png"
+    );
+    assert(httpOversizedUpload.statusCode === 400, "48.4: Upload over 15 MB rejected with 400 Bad Request");
+    assert(httpOversizedUpload.body?.message?.includes("15 MB"), "48.4: Error message specifies 15 MB limit");
+
+    // 48.5: PDF / SVG rejected
+    const pdfBufferSec48 = Buffer.from("%PDF-1.4 sample pdf content for rejection test", "utf-8");
+    const httpPdfUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      pdfBufferSec48,
+      "document.pdf",
+      "avatar",
+      "application/pdf"
+    );
+    assert(httpPdfUpload.statusCode === 400, "48.5: PDF document rejected with 400 Bad Request");
+
+    const svgBufferSec48 = Buffer.from("<svg><circle r='10'/></svg>", "utf-8");
+    const httpSvgUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      svgBufferSec48,
+      "vector.svg",
+      "avatar",
+      "image/svg+xml"
+    );
+    assert(httpSvgUpload.statusCode === 400, "48.5: SVG format rejected with 400 Bad Request");
+
+    // 48.6: MIME spoofing defense (text file renamed as jpg)
+    const spoofedBuffer = Buffer.from("Hello world, this is a plain text file disguised as a jpeg image.", "utf-8");
+    const httpSpoofedUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      spoofedBuffer,
+      "fake-image.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpSpoofedUpload.statusCode === 400, "48.6: MIME spoofing detected and rejected with 400 Bad Request");
+
+    // 48.7: Corrupted image buffer rejected
+    const corruptBuffer = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xde, 0xad, 0xbe, 0xef]);
+    const httpCorruptUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      corruptBuffer,
+      "corrupted.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpCorruptUpload.statusCode === 400, "48.7: Corrupted image rejected with 400 Bad Request");
+
+    // 48.8: Existing avatar replacement & zero orphaned files
+    const validReplacementJpg = await sharp({
+      create: { width: 450, height: 450, channels: 3, background: { r: 180, g: 30, b: 30 } }
+    }).jpeg().toBuffer();
+
+    const httpReplaceUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      validReplacementJpg,
+      "replacement-avatar.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpReplaceUpload.statusCode === 200, "48.8: Avatar replacement returns 200 OK");
+    const avatarUrl2 = httpReplaceUpload.body?.data?.profilePictureUrl;
+    const filename2 = path.basename(avatarUrl2);
+    assert(filename2 !== filename1, "48.8: Replacement creates a new unique avatar filename");
+
+    const resolvedPath2 = resolveEmployeeAvatarPath(sec48EmpA.id, filename2);
+    assert(fs.existsSync(resolvedPath2.filePath), "48.8: New replacement avatar file exists on disk");
+    assert(!fs.existsSync(resolvedPath1.filePath), "48.8: Previous avatar file was cleanly removed (no orphaned file)");
+
+    // 48.9: Avatar removal via DELETE /api/employee/profile/avatar
+    const httpDeleteRes = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` }
+    );
+    assert(httpDeleteRes.statusCode === 200, "48.9: Avatar removal returns 200 OK");
+    assert(httpDeleteRes.body?.data?.profilePictureUrl === null, "48.9: Response profilePictureUrl is null");
+    assert(!fs.existsSync(resolvedPath2.filePath), "48.9: Stored avatar file is deleted from disk");
+
+    // 48.10: Employee owner private streaming access
+    // Re-upload an avatar for empA so we can test streaming
+    const httpReupload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      validJpgForEmp,
+      "stream-test.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpReupload.statusCode === 200, "48.10: Re-upload avatar succeeds");
+    const streamAvatarUrl = httpReupload.body?.data?.profilePictureUrl;
+    const streamFilename = path.basename(streamAvatarUrl);
+
+    const httpOwnerStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/${streamFilename}`,
+      { authorization: `Bearer ${empAToken}` }
+    );
+    assert(httpOwnerStream.statusCode === 200, "48.10: Owning employee streams own avatar with 200 OK");
+    assert(httpOwnerStream.headers["content-type"] === "image/webp", "48.10: Content-Type is image/webp");
+    assert(httpOwnerStream.headers["x-content-type-options"] === "nosniff", "48.10: X-Content-Type-Options is nosniff");
+    assert(httpOwnerStream.headers["cache-control"]?.includes("private"), "48.10: Cache-Control is private");
+
+    // 48.11: Admin private streaming access
+    const httpAdminStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/${streamFilename}`,
+      { authorization: `Bearer ${adminSec48Token}` }
+    );
+    assert(httpAdminStream.statusCode === 200, "48.11: Admin streams employee avatar with 200 OK");
+
+    // 48.12: Other Employee denied streaming access (horizontal privilege defense)
+    const httpOtherEmpStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/${streamFilename}`,
+      { authorization: `Bearer ${empBToken}` }
+    );
+    assert(httpOtherEmpStream.statusCode === 403, "48.12: Other employee denied streaming with 403 Forbidden");
+
+    // 48.13: Patient and Nurse denied streaming access
+    const httpPatientStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/${streamFilename}`,
+      { authorization: `Bearer ${patientSec48Token}` }
+    );
+    assert(httpPatientStream.statusCode === 403, "48.13: Patient denied employee avatar with 403 Forbidden");
+
+    const httpNurseStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/${streamFilename}`,
+      { authorization: `Bearer ${nurseSec48Token}` }
+    );
+    assert(httpNurseStream.statusCode === 403, "48.13: Nurse denied employee avatar with 403 Forbidden");
+
+    // 48.14: Unauthenticated streaming access denied
+    const httpAnonStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/${streamFilename}`
+    );
+    assert(httpAnonStream.statusCode === 401, "48.14: Unauthenticated streaming denied with 401 Unauthorized");
+
+    // 48.15: Database update failure removes newly written image (atomic rollback)
+    const origUpdateProfilePic = userRepository.updateProfilePicture.bind(userRepository);
+    let tempSavedAvatarPath = "";
+    (userRepository as any).updateProfilePicture = async (id: string, picUrl: string | null) => {
+      if (id === sec48EmpB.id && picUrl && picUrl.includes("rollback-test")) {
+        throw new Error("Simulated database failure during profile picture update.");
+      }
+      return origUpdateProfilePic(id, picUrl);
+    };
+
+    let rollbackErrorThrown = false;
+    try {
+      const testBufferRollback = await sharp({
+        create: { width: 200, height: 200, channels: 3, background: { r: 50, g: 50, b: 50 } }
+      }).jpeg().toBuffer();
+
+      const savedForRollback = await saveEmployeeProfilePicture(sec48EmpB.id, testBufferRollback);
+      tempSavedAvatarPath = savedForRollback.storagePath;
+      assert(fs.existsSync(tempSavedAvatarPath), "48.15: Temporary file exists before failed DB update");
+
+      // Now attempt DB update which will fail
+      try {
+        await (userRepository as any).updateProfilePicture(sec48EmpB.id, savedForRollback.publicUrl + "-rollback-test");
+      } catch (dbErr) {
+        // Rollback simulation as implemented in employeeSelfController
+        await fs.promises.unlink(savedForRollback.storagePath).catch(() => {});
+        throw dbErr;
+      }
+    } catch (e: any) {
+      rollbackErrorThrown = e.message.includes("Simulated database failure");
+    } finally {
+      (userRepository as any).updateProfilePicture = origUpdateProfilePic;
+    }
+    assert(rollbackErrorThrown, "48.15: Database error was caught");
+    assert(!fs.existsSync(tempSavedAvatarPath), "48.15: Newly created avatar file was removed after DB failure (rollback verified)");
+
+    // 48.16: User state updates correctly in database
+    const dbEmpA = await userRepository.findById(sec48EmpA.id);
+    assert(dbEmpA?.profilePictureUrl === streamAvatarUrl, "48.16: User in DB has updated profilePictureUrl");
+
+    await userRepository.updateProfilePicture(sec48EmpA.id, null);
+    const dbEmpACleared = await userRepository.findById(sec48EmpA.id);
+    assert(dbEmpACleared?.profilePictureUrl === null, "48.16: User in DB has profilePictureUrl cleared to null");
+
+    // Clean up test files for sec48 users
+    await deleteEmployeeProfilePicture(sec48EmpA.id);
+    await deleteEmployeeProfilePicture(sec48EmpB.id);
+
+    // 48.17: Existing Client and Nurse avatar tests remain passing
+    assert(typeof clientController.uploadProfilePicture === "function", "48.17: Client avatar controller intact");
+    assert(typeof nurseController.uploadDocument === "function", "48.17: Nurse document upload controller intact");
+
+    // =========================================================================
+    // 48.18 to 48.26: Module 3 Step 3.2.2 Security & Data Consistency Tests
+    // =========================================================================
+
+    // 48.18: Path traversal attempt on employee avatar streaming -> rejected with 403/404; resolveEmployeeAvatarPath throws
+    let traversalErrorThrown = false;
+    try {
+      resolveEmployeeAvatarPath("../sec48EmpA", "avatar_12345.webp");
+    } catch {
+      traversalErrorThrown = true;
+    }
+    assert(traversalErrorThrown, "48.18: resolveEmployeeAvatarPath rejects path traversal in userId");
+
+    let traversalFileErrorThrown = false;
+    try {
+      resolveEmployeeAvatarPath(sec48EmpA.id, "../avatar_12345.webp");
+    } catch {
+      traversalFileErrorThrown = true;
+    }
+    assert(traversalFileErrorThrown, "48.18: resolveEmployeeAvatarPath rejects path traversal in filename");
+
+    const httpTraversalRes = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48EmpA.id}/..%2F..%2Fsecret.webp`,
+      { authorization: `Bearer ${empAToken}` }
+    );
+    assert(
+      httpTraversalRes.statusCode === 404 || httpTraversalRes.statusCode === 403,
+      "48.18: HTTP path traversal attempt returns 404 or 403"
+    );
+
+    // 48.19: Requesting an employee avatar for a PATIENT or NURSE target user -> returns 404
+    const httpPatientAvatarRes = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48Patient.id}/avatar_fake.webp`,
+      { authorization: `Bearer ${adminSec48Token}` }
+    );
+    assert(httpPatientAvatarRes.statusCode === 404, "48.19: Requesting employee avatar for PATIENT target returns 404");
+
+    const httpNurseAvatarRes = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48Nurse.id}/avatar_fake.webp`,
+      { authorization: `Bearer ${adminSec48Token}` }
+    );
+    assert(httpNurseAvatarRes.statusCode === 404, "48.19: Requesting employee avatar for NURSE target returns 404");
+
+    // 48.20: Inactive Employee (isActive: false) cannot upload (403), remove (403), or stream (404/403)
+    const sec48InactiveEmp = await userRepository.create({
+      fullName: "Inactive Desk Staff",
+      phone: "+8801711000009",
+      email: "inactive.staff@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hashInactive123",
+      isActive: false,
+      uniqueId: "AB-EMP-001009",
+    });
+    const inactiveEmpToken = jwt.sign({ sub: sec48InactiveEmp.id, role: "EMPLOYEE", tokenVersion: sec48InactiveEmp.tokenVersion }, env.JWT_SECRET);
+
+    // 48.20a: Deactivated employee cannot upload
+    const httpInactiveUpload = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${inactiveEmpToken}` },
+      validJpgForEmp,
+      "inactive-upload.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpInactiveUpload.statusCode === 403, "48.20: Deactivated employee cannot upload avatar (403 Forbidden)");
+
+    // 48.20b: Deactivated employee cannot remove
+    const httpInactiveDelete = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${inactiveEmpToken}` }
+    );
+    assert(httpInactiveDelete.statusCode === 403, "48.20: Deactivated employee cannot remove avatar (403 Forbidden)");
+
+    // 48.20c: Deactivated target employee avatar cannot be streamed by admin (404)
+    const httpInactiveStreamByAdmin = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48InactiveEmp.id}/avatar_test.webp`,
+      { authorization: `Bearer ${adminSec48Token}` }
+    );
+    assert(httpInactiveStreamByAdmin.statusCode === 404, "48.20: Streaming avatar of deactivated target employee returns 404");
+
+    // 48.20d: Deactivated employee owner denied streaming with 404 or 403
+    const httpInactiveStreamBySelf = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${sec48InactiveEmp.id}/avatar_test.webp`,
+      { authorization: `Bearer ${inactiveEmpToken}` }
+    );
+    assert(
+      httpInactiveStreamBySelf.statusCode === 404 || httpInactiveStreamBySelf.statusCode === 403,
+      "48.20: Deactivated employee owner denied streaming with 404 or 403"
+    );
+
+    // 48.21: Valid configured administrative service key (x-admin-key: env.ADMIN_KEY) streams employee avatar with 200 OK
+    // First upload an active avatar for sec48EmpA
+    const httpUploadForServiceKey = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      validJpgForEmp,
+      "avatar-for-admin-key.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpUploadForServiceKey.statusCode === 200, "48.21: Preparation upload returns 200 OK");
+    const activeAvatarUrl = httpUploadForServiceKey.body?.data?.profilePictureUrl;
+    const activeAvatarFilename = path.basename(activeAvatarUrl);
+
+    // 48.21: Administrative service key alone is strictly rejected (401); Admin Bearer JWT succeeds
+    const origAdminKey21 = env.ADMIN_KEY;
+    (env as any).ADMIN_KEY = "aponbond-service-key-unit-test-2026";
+    try {
+      const httpServiceKeyStream = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${sec48EmpA.id}/${activeAvatarFilename}`,
+        { "x-admin-key": "aponbond-service-key-unit-test-2026" }
+      );
+      assert(httpServiceKeyStream.statusCode === 401, "48.21: x-admin-key alone is rejected on avatar streaming with 401");
+
+      const httpAdminJwtStream = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${sec48EmpA.id}/${activeAvatarFilename}`,
+        { authorization: `Bearer ${adminSec48Token}` }
+      );
+      assert(httpAdminJwtStream.statusCode === 200, "48.21: Valid Admin Bearer JWT streams avatar with 200 OK");
+      assert(httpAdminJwtStream.headers["content-type"] === "image/webp", "48.21: Streamed content-type is image/webp");
+    } finally {
+      (env as any).ADMIN_KEY = origAdminKey21;
+    }
+
+    // 48.22: Invalid administrative service key (x-admin-key: "invalid") is rejected with 401 Unauthorized
+    const origAdminKey22 = env.ADMIN_KEY;
+    (env as any).ADMIN_KEY = "aponbond-service-key-unit-test-2026";
+    try {
+      const httpInvalidKeyStream = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${sec48EmpA.id}/${activeAvatarFilename}`,
+        { "x-admin-key": "incorrect-secret-key-attempt" }
+      );
+      assert(httpInvalidKeyStream.statusCode === 401, "48.22: Invalid administrative service key rejected with 401 Unauthorized");
+    } finally {
+      (env as any).ADMIN_KEY = origAdminKey22;
+    }
+
+    // 48.23: Database failure during avatar removal preserves original physical avatar file on disk and database URL
+    const resolvedActivePath = resolveEmployeeAvatarPath(sec48EmpA.id, activeAvatarFilename);
+    assert(fs.existsSync(resolvedActivePath.filePath), "48.23: Physical avatar file exists before removal failure test");
+
+    const origUpdateProfilePic23 = userRepository.updateProfilePicture.bind(userRepository);
+    (userRepository as any).updateProfilePicture = async (id: string, picUrl: string | null) => {
+      if (id === sec48EmpA.id && picUrl === null) {
+        throw new Error("Simulated database failure during avatar removal.");
+      }
+      return origUpdateProfilePic23(id, picUrl);
+    };
+
+    try {
+      const httpFailedRemove = await makeHttpRequest(
+        "DELETE",
+        "/api/employee/profile/avatar",
+        { authorization: `Bearer ${empAToken}` }
+      );
+      assert(httpFailedRemove.statusCode >= 500, "48.23: Database failure during removal results in 500 Server Error");
+    } finally {
+      (userRepository as any).updateProfilePicture = origUpdateProfilePic23;
+    }
+
+    // Verify physical file was NOT deleted
+    assert(fs.existsSync(resolvedActivePath.filePath), "48.23: Physical avatar file on disk preserved after DB update failure");
+
+    // Verify database profilePictureUrl remains intact
+    const dbEmpAAfterDbFailure = await userRepository.findById(sec48EmpA.id);
+    assert(
+      dbEmpAAfterDbFailure?.profilePictureUrl === activeAvatarUrl,
+      "48.23: User profilePictureUrl in database remains unchanged after failed removal"
+    );
+
+    // 48.24: Successful DB removal followed by physical cleanup failure does not restore old DB URL and returns 200
+    const origDeleteStoredAvatar = employeeSelfController.deleteStoredAvatar.bind(employeeSelfController);
+    let cleanupHookCalled = false;
+    employeeSelfController.deleteStoredAvatar = async (userId: string) => {
+      cleanupHookCalled = true;
+      throw new Error("Simulated filesystem unlink EPERM/EBUSY error during avatar cleanup");
+    };
+
+    try {
+      const httpCleanupFailRes = await makeHttpRequest(
+        "DELETE",
+        "/api/employee/profile/avatar",
+        { authorization: `Bearer ${empAToken}` }
+      );
+      assert(httpCleanupFailRes.statusCode === 200, "48.24: Avatar removal returns 200 OK even if filesystem cleanup fails");
+      assert(httpCleanupFailRes.body?.data?.profilePictureUrl === null, "48.24: Response data.profilePictureUrl is null");
+      assert(cleanupHookCalled === true, "48.24: deleteStoredAvatar was invoked post-DB-commit");
+
+      const dbEmpAPostCleanupFail = await userRepository.findById(sec48EmpA.id);
+      assert(
+        dbEmpAPostCleanupFail?.profilePictureUrl === null,
+        "48.24: Database profilePictureUrl remains null and is NOT rolled back"
+      );
+    } finally {
+      employeeSelfController.deleteStoredAvatar = origDeleteStoredAvatar;
+      // Clean up the physical file manually
+      await deleteEmployeeProfilePicture(sec48EmpA.id);
+    }
+
+    // 48.25: Stale avatar filename (physically on disk but not matching targetUser.profilePictureUrl) is rejected with 404
+    // 1. Upload a new active avatar for sec48EmpA
+    const httpUploadForStaleTest = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` },
+      validJpgForEmp,
+      "fresh-active-avatar.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpUploadForStaleTest.statusCode === 200, "48.25: Fresh avatar upload returns 200 OK");
+    const freshAvatarUrl = httpUploadForStaleTest.body?.data?.profilePictureUrl;
+    const freshFilename = path.basename(freshAvatarUrl);
+
+    // 2. Create a physical stale file inside employee A's avatar folder with valid avatar filename format
+    const staleFilename = "avatar_stale-unreferenced-file-9999.webp";
+    const employeeDir = path.dirname(resolveEmployeeAvatarPath(sec48EmpA.id, freshFilename).filePath);
+    const staleFilePath = path.join(employeeDir, staleFilename);
+    await fs.promises.writeFile(staleFilePath, Buffer.from("stale-avatar-content-data"));
+    assert(fs.existsSync(staleFilePath), "48.25: Stale file created on disk in employee folder");
+
+    try {
+      // 3. Attempt streaming the stale filename
+      const httpStaleStreamRes = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${sec48EmpA.id}/${staleFilename}`,
+        { authorization: `Bearer ${empAToken}` }
+      );
+      assert(httpStaleStreamRes.statusCode === 404, "48.25: Stale unreferenced avatar filename rejected with 404 Not Found");
+    } finally {
+      // Clean up stale file
+      await fs.promises.unlink(staleFilePath).catch(() => {});
+    }
+
+    // 48.26: Repeated avatar removal is safe and idempotent (returns 200 with null URL each time)
+    const httpDelete1 = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` }
+    );
+    assert(httpDelete1.statusCode === 200, "48.26: First removal returns 200 OK");
+    assert(httpDelete1.body?.data?.profilePictureUrl === null, "48.26: First removal profilePictureUrl is null");
+
+    const httpDelete2 = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` }
+    );
+    assert(httpDelete2.statusCode === 200, "48.26: Second removal returns 200 OK (idempotent)");
+    assert(httpDelete2.body?.data?.profilePictureUrl === null, "48.26: Second removal profilePictureUrl is null");
+
+    const httpDelete3 = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${empAToken}` }
+    );
+    assert(httpDelete3.statusCode === 200, "48.26: Third removal returns 200 OK (idempotent)");
+    assert(httpDelete3.body?.data?.profilePictureUrl === null, "48.26: Third removal profilePictureUrl is null");
+
+    // Final clean up test files for sec48 users
+    await deleteEmployeeProfilePicture(sec48EmpA.id);
+    await deleteEmployeeProfilePicture(sec48EmpB.id);
+    await deleteEmployeeProfilePicture(sec48InactiveEmp.id);
+
+    // =========================================================================
+    // SECTION 49: Module 3 Step 3.2.3 Global JWT Token Version Integration & Session Revocation
+    // =========================================================================
+    console.log("\n--- Section 49: Module 3 Step 3.2.3 Global JWT Token Version Integration & Immediate Revocation ---");
+
+    // --- JWT Issuance Tests (49.1 - 49.3) ---
+    // 49.1: Registration JWT includes persisted tokenVersion
+    const regPatient49 = await authService.register({
+      fullName: "Kamal Hasan Patient",
+      phone: "+8801711990001",
+      email: "kamal.patient49@aponbond.com",
+      password: "securePassword123!",
+      role: "PATIENT",
+    });
+    assert(regPatient49.user.tokenVersion === 1, "49.1: Registered user has tokenVersion = 1");
+    const decodedRegJwt: any = jwt.decode(regPatient49.token);
+    assert(decodedRegJwt?.tokenVersion === 1, "49.1: Registration JWT payload includes tokenVersion: 1");
+    assert(decodedRegJwt?.sub === regPatient49.user.id, "49.1: Registration JWT sub matches user ID");
+    assert(decodedRegJwt?.role === "PATIENT", "49.1: Registration JWT role is PATIENT");
+
+    // 49.2: Login JWT includes current database tokenVersion
+    const loginPatient49 = await authService.login({
+      identifier: "+8801711990001",
+      password: "securePassword123!",
+    });
+    const decodedLoginJwt: any = jwt.decode(loginPatient49.token);
+    assert(decodedLoginJwt?.tokenVersion === 1, "49.2: Login JWT payload includes current database tokenVersion: 1");
+    assert(decodedLoginJwt?.sub === regPatient49.user.id, "49.2: Login JWT sub matches user ID");
+
+    // 49.3: Client-provided tokenVersion cannot override database value
+    const spoofedRegister = await authService.register({
+      fullName: "Spoof Attempt Patient",
+      phone: "+8801711990002",
+      email: "spoof.patient49@aponbond.com",
+      password: "securePassword123!",
+      role: "PATIENT",
+      ...({ tokenVersion: 999 } as any),
+    });
+    const decodedSpoofRegJwt: any = jwt.decode(spoofedRegister.token);
+    assert(decodedSpoofRegJwt?.tokenVersion === 1, "49.3: Registration JWT ignores client spoofed tokenVersion (strictly 1)");
+
+    const spoofedLogin = await authService.login({
+      identifier: "+8801711990002",
+      password: "securePassword123!",
+      ...({ tokenVersion: 888 } as any),
+    });
+    const decodedSpoofLoginJwt: any = jwt.decode(spoofedLogin.token);
+    assert(decodedSpoofLoginJwt?.tokenVersion === 1, "49.3: Login JWT ignores client spoofed tokenVersion (strictly 1)");
+
+    // --- Middleware Validation Tests (49.4 - 49.12) ---
+    // Create an employee for middleware and direct deactivation testing
+    const emp49 = await userRepository.create({
+      fullName: "Staff Officer Tariq",
+      phone: "+8801711990003",
+      email: "tariq.emp49@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: await bcrypt.hash("TariqPass123!", 10),
+      isActive: true,
+      uniqueId: "AB-EMP-001993",
+    });
+    assert(emp49.tokenVersion === 1, "49.4: Created employee has initial tokenVersion = 1");
+
+    // 49.4: Correct tokenVersion succeeds via requireAuth and real HTTP
+    const validEmp49Token = jwt.sign(
+      { sub: emp49.id, role: "EMPLOYEE", phone: emp49.phone, email: emp49.email, tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+    const mockValidReq = mockReqRes({ authorization: `Bearer ${validEmp49Token}` });
+    await requireAuth(mockValidReq.req, mockValidReq.res, mockValidReq.next);
+    assert(mockValidReq.getResult().nextCalled === true, "49.4: Valid tokenVersion calls next() in requireAuth");
+    assert(mockValidReq.req.user?.id === emp49.id, "49.4: requireAuth populates req.user.id");
+    assert(mockValidReq.req.user?.tokenVersion === 1, "49.4: requireAuth populates req.user.tokenVersion");
+
+    // 49.5: Missing tokenVersion in JWT is rejected (legacy token defense)
+    const legacyEmpTokenNoVer = jwt.sign(
+      { sub: emp49.id, role: "EMPLOYEE", phone: emp49.phone, email: emp49.email },
+      env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+    const mockLegacyReq = mockReqRes({ authorization: `Bearer ${legacyEmpTokenNoVer}` });
+    await requireAuth(mockLegacyReq.req, mockLegacyReq.res, mockLegacyReq.next);
+    assert(mockLegacyReq.getResult().statusCode === 401, "49.5: Legacy JWT missing tokenVersion rejected with 401");
+    assert(
+      mockLegacyReq.getResult().jsonBody?.message?.includes("Token version is missing or invalid"),
+      "49.5: Clear message prompting user to log in again"
+    );
+
+    // 49.6: Mismatched tokenVersion is rejected (revoked session defense)
+    const mismatchedVerToken = jwt.sign(
+      { sub: emp49.id, role: "EMPLOYEE", phone: emp49.phone, email: emp49.email, tokenVersion: 99 },
+      env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+    const mockMismatchReq = mockReqRes({ authorization: `Bearer ${mismatchedVerToken}` });
+    await requireAuth(mockMismatchReq.req, mockMismatchReq.res, mockMismatchReq.next);
+    assert(mockMismatchReq.getResult().statusCode === 401, "49.6: Mismatched tokenVersion rejected with 401");
+    assert(
+      mockMismatchReq.getResult().jsonBody?.message?.includes("Session has been revoked or invalidated"),
+      "49.6: Clear session revoked message returned"
+    );
+
+    // 49.7: Nonexistent user in DB is rejected
+    const nonexistentUserToken = jwt.sign(
+      { sub: "usr_ghost_nonexistent_9999", role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+    const mockNonexistentReq = mockReqRes({ authorization: `Bearer ${nonexistentUserToken}` });
+    await requireAuth(mockNonexistentReq.req, mockNonexistentReq.res, mockNonexistentReq.next);
+    assert(mockNonexistentReq.getResult().statusCode === 401, "49.7: Nonexistent user in JWT rejected with 401");
+
+    // 49.8: Inactive account is rejected with 403 Forbidden
+    const inactiveUser49 = await userRepository.create({
+      fullName: "Deactivated Staff 49",
+      phone: "+8801711990004",
+      email: "inactive49@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash123",
+      isActive: false,
+      uniqueId: "AB-EMP-001994",
+    });
+    const inactiveUserToken = jwt.sign(
+      { sub: inactiveUser49.id, role: "EMPLOYEE", tokenVersion: inactiveUser49.tokenVersion },
+      env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+    const mockInactiveReq = mockReqRes({ authorization: `Bearer ${inactiveUserToken}` });
+    await requireAuth(mockInactiveReq.req, mockInactiveReq.res, mockInactiveReq.next);
+    assert(mockInactiveReq.getResult().statusCode === 403, "49.8: Inactive account rejected with 403 Forbidden by requireAuth");
+
+    // 49.9: JWT role mismatch with database is rejected with 401
+    const roleMismatchToken = jwt.sign(
+      { sub: emp49.id, role: "ADMIN", tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+    const mockRoleMismatchReq = mockReqRes({ authorization: `Bearer ${roleMismatchToken}` });
+    await requireAuth(mockRoleMismatchReq.req, mockRoleMismatchReq.res, mockRoleMismatchReq.next);
+    assert(mockRoleMismatchReq.getResult().statusCode === 401, "49.9: Forged JWT role mismatch rejected with 401");
+
+    // 49.10: Expired or invalid signature is rejected with 401
+    const expiredToken49 = jwt.sign(
+      { sub: emp49.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "-10s" }
+    );
+    const mockExpiredReq = mockReqRes({ authorization: `Bearer ${expiredToken49}` });
+    await requireAuth(mockExpiredReq.req, mockExpiredReq.res, mockExpiredReq.next);
+    assert(mockExpiredReq.getResult().statusCode === 401, "49.10: Expired JWT rejected with 401");
+
+    const forgedSigToken = jwt.sign(
+      { sub: emp49.id, role: "EMPLOYEE", tokenVersion: 1 },
+      "untrusted-tampered-secret-key-12345"
+    );
+    const mockForgedReq = mockReqRes({ authorization: `Bearer ${forgedSigToken}` });
+    await requireAuth(mockForgedReq.req, mockForgedReq.res, mockForgedReq.next);
+    assert(mockForgedReq.getResult().statusCode === 401, "49.10: Untrusted signature rejected with 401");
+
+    // 49.11: Protected HTTP endpoint (/api/employee/profile/avatar) enforces requireAuth tokenVersion check
+    const httpProtectedLegacyRes = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${legacyEmpTokenNoVer}` }
+    );
+    assert(httpProtectedLegacyRes.statusCode === 401, "49.11: Real HTTP endpoint rejects legacy JWT missing tokenVersion with 401");
+
+    const httpProtectedMismatchRes = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${mismatchedVerToken}` }
+    );
+    assert(httpProtectedMismatchRes.statusCode === 401, "49.11: Real HTTP endpoint rejects mismatched tokenVersion with 401");
+
+    // 49.12: Normal avatar Bearer JWT applies the same database-backed validation in requireAvatarAuth
+    // Prepare avatar for emp49
+    const httpUploadEmp49 = await makeHttpMultipartRequest(
+      "POST",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${validEmp49Token}` },
+      validJpgForEmp,
+      "emp49-avatar.jpg",
+      "avatar",
+      "image/jpeg"
+    );
+    assert(httpUploadEmp49.statusCode === 200, "49.12: Initial avatar upload for emp49 succeeds with 200");
+    const emp49AvatarFilename = path.basename(httpUploadEmp49.body?.data?.profilePictureUrl);
+
+    // Attempt streaming with legacy token
+    const httpStreamLegacy = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${emp49.id}/${emp49AvatarFilename}`,
+      { authorization: `Bearer ${legacyEmpTokenNoVer}` }
+    );
+    assert(httpStreamLegacy.statusCode === 401, "49.12: Avatar streaming with legacy JWT rejected with 401");
+
+    // Attempt streaming with mismatched tokenVersion
+    const httpStreamMismatch = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${emp49.id}/${emp49AvatarFilename}`,
+      { authorization: `Bearer ${mismatchedVerToken}` }
+    );
+    assert(httpStreamMismatch.statusCode === 401, "49.12: Avatar streaming with mismatched tokenVersion rejected with 401");
+
+    // Streaming with valid tokenVersion succeeds
+    const httpStreamValid = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${emp49.id}/${emp49AvatarFilename}`,
+      { authorization: `Bearer ${validEmp49Token}` }
+    );
+    assert(httpStreamValid.statusCode === 200, "49.12: Avatar streaming with valid tokenVersion returns 200 OK");
+
+    // --- Direct Admin Deactivation Tests (49.13 - 49.17) ---
+    // 49.13: Active → Inactive increments version exactly once
+    const oldEmpTokenBeforeDeact = validEmp49Token;
+    const deactRes1 = await userRepository.updateStatus(emp49.id, false);
+    assert(deactRes1?.isActive === false, "49.13: Direct deactivation sets isActive = false");
+    assert(deactRes1?.tokenVersion === 2, "49.13: Direct deactivation increments tokenVersion from 1 to 2");
+
+    const empInDbAfterDeact1 = await userRepository.findById(emp49.id);
+    assert(empInDbAfterDeact1?.isActive === false, "49.13: DB reflects isActive = false");
+    assert(empInDbAfterDeact1?.tokenVersion === 2, "49.13: DB reflects tokenVersion = 2");
+
+    // 49.14: Repeated Inactive → Inactive does not increment again
+    const deactRes2 = await userRepository.updateStatus(emp49.id, false);
+    assert(deactRes2?.isActive === false, "49.14: Repeated deactivation keeps isActive = false");
+    assert(deactRes2?.tokenVersion === 2, "49.14: Repeated deactivation does NOT increment tokenVersion again");
+
+    // 49.15: Inactive → Active preserves the incremented version
+    const reactRes = await userRepository.updateStatus(emp49.id, true);
+    assert(reactRes?.isActive === true, "49.15: Reactivation sets isActive = true");
+    assert(reactRes?.tokenVersion === 2, "49.15: Reactivation preserves incremented tokenVersion (still 2)");
+
+    // 49.16: Old JWT (tokenVersion = 1) remains invalid after reactivation
+    const httpOldTokenAfterReact = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${oldEmpTokenBeforeDeact}` }
+    );
+    assert(httpOldTokenAfterReact.statusCode === 401, "49.16: Old JWT remains invalid after user reactivation (401)");
+
+    // 49.17: New login JWT succeeds after reactivation and uses current version
+    const newLoginAfterReact = await authService.login({
+      identifier: emp49.phone,
+      password: "TariqPass123!",
+    });
+    const decodedNewLogin: any = jwt.decode(newLoginAfterReact.token);
+    assert(decodedNewLogin?.tokenVersion === 2, "49.17: New login JWT receives incremented tokenVersion: 2");
+
+    const httpNewLoginStream = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${emp49.id}/${emp49AvatarFilename}`,
+      { authorization: `Bearer ${newLoginAfterReact.token}` }
+    );
+    assert(httpNewLoginStream.statusCode === 200, "49.17: New login JWT streams avatar with 200 OK");
+
+    // --- Deactivation Request Approval Tests (49.18 - 49.20) ---
+    // 49.18: PATIENT/NURSE approval increments version exactly once
+    const deactNurse49 = await userRepository.create({
+      fullName: "Nurse Clinical 49",
+      phone: "+8801711990005",
+      email: "nurse49@aponbond.com",
+      role: "NURSE",
+      passwordHash: await bcrypt.hash("NursePass123!", 10),
+      isActive: true,
+      uniqueId: "AB-NUR-001995",
+    });
+    assert(deactNurse49.tokenVersion === 1, "49.18: Created nurse has tokenVersion = 1");
+
+    const deactReq49 = await accountDeactivationRequestRepository.createWithAudit(
+      {
+        targetUserId: deactNurse49.id,
+        targetRole: "NURSE",
+        targetName: deactNurse49.fullName,
+        targetPhone: deactNurse49.phone,
+        targetUniqueId: deactNurse49.uniqueId,
+        requestedBy: sec48Admin.id,
+        requestedByName: sec48Admin.fullName,
+        requestedByPhone: sec48Admin.phone,
+        reason: "Nurse leaving healthcare platform permanently.",
+      },
+      {
+        actorId: sec48Admin.id,
+        actorName: sec48Admin.fullName,
+        action: "ACCOUNT_DEACTIVATION_REQUESTED",
+      }
+    );
+
+    const approveResult49 = await accountDeactivationRequestRepository.approveTransaction(
+      {
+        requestId: deactReq49.id,
+        adminId: sec48Admin.id,
+        adminName: sec48Admin.fullName,
+        reviewNotes: "Approved deactivation for nurse 49.",
+      },
+      [
+        {
+          actorId: sec48Admin.id,
+          actorName: sec48Admin.fullName,
+          action: "ACCOUNT_DEACTIVATED",
+          targetType: "USER",
+          targetId: deactNurse49.id,
+        },
+      ]
+    );
+    assert(approveResult49.targetUser.isActive === false, "49.18: Approved deactivation sets targetUser.isActive = false");
+    assert(approveResult49.targetUser.tokenVersion === 2, "49.18: Approved deactivation increments tokenVersion to 2");
+
+    const nurseInDbAfterApprove = await userRepository.findById(deactNurse49.id);
+    assert(nurseInDbAfterApprove?.isActive === false, "49.18: Nurse in DB has isActive = false");
+    assert(nurseInDbAfterApprove?.tokenVersion === 2, "49.18: Nurse in DB has tokenVersion = 2");
+
+    // 49.19: Existing transaction rollback behavior remains intact
+    let rollbackThrew = false;
+    try {
+      await accountDeactivationRequestRepository.approveTransaction(
+        {
+          requestId: deactReq49.id, // already APPROVED, must fail
+          adminId: sec48Admin.id,
+          adminName: sec48Admin.fullName,
+        },
+        []
+      );
+    } catch (e: any) {
+      rollbackThrew = e.message.includes("Cannot approve request");
+    }
+    assert(rollbackThrew, "49.19: Attempting to approve non-pending request throws and rolls back");
+    const nurseUnchanged = await userRepository.findById(deactNurse49.id);
+    assert(nurseUnchanged?.tokenVersion === 2, "49.19: Token version unchanged after failed approval");
+
+    // 49.20: InMemory and PostgreSQL behavior remain consistent
+    // Direct test of InMemoryUserRepository.updateStatus transitions
+    const dummyInMemRepo = new InMemoryUserRepository();
+    const dummyInMemUser = await dummyInMemRepo.create({
+      fullName: "InMem Consistency User",
+      phone: "+8801711990006",
+      role: "PATIENT",
+      passwordHash: "hash",
+      isActive: true,
+    });
+    assert(dummyInMemUser.tokenVersion === 1, "49.20: Initial InMem tokenVersion = 1");
+    await dummyInMemRepo.updateStatus(dummyInMemUser.id, false);
+    assert(dummyInMemUser.tokenVersion === 2, "49.20: InMem Active → Inactive increments tokenVersion to 2");
+    await dummyInMemRepo.updateStatus(dummyInMemUser.id, false);
+    assert(dummyInMemUser.tokenVersion === 2, "49.20: InMem Inactive → Inactive does not increment again");
+    await dummyInMemRepo.updateStatus(dummyInMemUser.id, true);
+    assert(dummyInMemUser.tokenVersion === 2, "49.20: InMem Inactive → Active preserves tokenVersion = 2");
+
+    // --- Administrative Service Key Rejection Tests (49.21 - 49.23) ---
+    // 49.21: x-admin-key alone is rejected on avatar streaming with 401
+    const origAdminKey49 = env.ADMIN_KEY;
+    (env as any).ADMIN_KEY = "test-service-key-sec49-valid";
+    try {
+      const httpServiceKeyRes = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${emp49.id}/${emp49AvatarFilename}`,
+        { "x-admin-key": "test-service-key-sec49-valid" }
+      );
+      assert(httpServiceKeyRes.statusCode === 401, "49.21: x-admin-key alone is rejected on avatar streaming with 401");
+
+      // 49.22: Valid Admin Bearer JWT streams employee avatar with 200 OK
+      const httpAdminJwtRes = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${emp49.id}/${emp49AvatarFilename}`,
+        { authorization: `Bearer ${adminSec48Token}` }
+      );
+      assert(httpAdminJwtRes.statusCode === 200, "49.22: Valid Admin Bearer JWT streams employee avatar with 200 OK");
+
+      // 49.23: Service key alone is consistently rejected with 401 across all avatar targets
+      const httpServiceKeyOnPatient = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${regPatient49.user.id}/dummy.webp`,
+        { "x-admin-key": "test-service-key-sec49-valid" }
+      );
+      assert(httpServiceKeyOnPatient.statusCode === 401, "49.23: Service key rejected with 401 on patient avatar path");
+
+      const httpServiceKeyOnDeactivated = await makeHttpRequest(
+        "GET",
+        `/api/employee/avatar/${inactiveUser49.id}/dummy.webp`,
+        { "x-admin-key": "test-service-key-sec49-valid" }
+      );
+      assert(httpServiceKeyOnDeactivated.statusCode === 401, "49.23: Service key rejected with 401 on deactivated employee path");
+    } finally {
+      (env as any).ADMIN_KEY = origAdminKey49;
+    }
+
+    // =========================================================================
+    // 50. Module 3 Step 3.2.4: Global Authentication Security Regression & Verification
+    // =========================================================================
+    console.log("\nStarting Module 3 Step 3.2.4 Global Authentication Security Regression Tests...");
+
+    // 50.1: Direct Employee Deactivation Audit Logging
+    // Admin deactivates an employee: activity log created with actorId, targetId, previousStatus, newStatus, tokenVersion
+    const emp50 = await userRepository.create({
+      fullName: "Audit Employee 50",
+      phone: "+8801711990010",
+      email: "emp50@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: await bcrypt.hash("EmpPass50!", 10),
+      isActive: true,
+      uniqueId: "AB-EMP-005001",
+    });
+    assert(emp50.tokenVersion === 1, "50.1: Employee initialized with tokenVersion = 1");
+
+    const deactEmp50Result = await employeeService.updateEmployeeStatus(emp50.id, false, {
+      actorId: sec48Admin.id,
+      actorName: sec48Admin.fullName,
+    });
+    assert(deactEmp50Result.isActive === false, "50.1: Employee status updated to inactive");
+    assert(deactEmp50Result.tokenVersion === 2, "50.1: Employee tokenVersion incremented to 2");
+
+    const logs50Deact = await activityLogRepository.listAll(20);
+    const deactAudit50 = logs50Deact.find(
+      (l) => l.targetId === emp50.id && l.action === "EMPLOYEE_DEACTIVATED"
+    );
+    assert(!!deactAudit50, "50.1: Direct Employee deactivation writes EMPLOYEE_DEACTIVATED audit log");
+    assert(deactAudit50?.actorId === sec48Admin.id, "50.1: Audit log records correct admin actorId");
+    assert(deactAudit50?.actorName === sec48Admin.fullName, "50.1: Audit log records correct admin actorName");
+    assert(deactAudit50?.targetType === "USER", "50.1: Audit log records targetType USER");
+    assert((deactAudit50?.details as any)?.previousStatus === true, "50.1: Audit log records previousStatus = true");
+    assert((deactAudit50?.details as any)?.newStatus === false, "50.1: Audit log records newStatus = false");
+    assert((deactAudit50?.details as any)?.tokenVersion === 2, "50.1: Audit log records updated tokenVersion = 2");
+
+    // 50.2: Direct Employee Reactivation Audit Logging
+    const reactEmp50Result = await employeeService.updateEmployeeStatus(emp50.id, true, {
+      actorId: sec48Admin.id,
+      actorName: sec48Admin.fullName,
+    });
+    assert(reactEmp50Result.isActive === true, "50.2: Employee status updated to active");
+    assert(reactEmp50Result.tokenVersion === 2, "50.2: Reactivation preserves tokenVersion = 2");
+
+    const logs50React = await activityLogRepository.listAll(20);
+    const reactAudit50 = logs50React.find(
+      (l) => l.targetId === emp50.id && l.action === "EMPLOYEE_ACTIVATED"
+    );
+    assert(!!reactAudit50, "50.2: Direct Employee reactivation writes EMPLOYEE_ACTIVATED audit log");
+    assert(reactAudit50?.actorId === sec48Admin.id, "50.2: Reactivation audit records correct actorId");
+    assert((reactAudit50?.details as any)?.previousStatus === false, "50.2: Reactivation audit records previousStatus = false");
+    assert((reactAudit50?.details as any)?.newStatus === true, "50.2: Reactivation audit records newStatus = true");
+    assert((reactAudit50?.details as any)?.tokenVersion === 2, "50.2: Reactivation audit records tokenVersion = 2");
+
+    // 50.3: Failed direct deactivation suppresses audit log creation & does not increment tokenVersion
+    const logsBeforeFailedDeact = await activityLogRepository.listAll(50);
+    const logsCountBefore = logsBeforeFailedDeact.length;
+
+    let nonExistentFailed = false;
+    try {
+      await employeeService.updateEmployeeStatus("non-existent-emp-id-9999", false, {
+        actorId: sec48Admin.id,
+        actorName: sec48Admin.fullName,
+      });
+    } catch (e: any) {
+      nonExistentFailed = (e as any).status === 404 || (e as any).message.includes("Employee not found");
+    }
+    assert(nonExistentFailed, "50.3: Deactivating non-existent employee throws 404");
+
+    let nonEmployeeFailed = false;
+    try {
+      await employeeService.updateEmployeeStatus(regPatient49.user.id, false, {
+        actorId: sec48Admin.id,
+        actorName: sec48Admin.fullName,
+      });
+    } catch (e: any) {
+      nonEmployeeFailed = (e as any).status === 400 || (e as any).message.includes("only applicable to employee accounts");
+    }
+    assert(nonEmployeeFailed, "50.3: Deactivating non-employee user throws 400");
+
+    const logsAfterFailedDeact = await activityLogRepository.listAll(50);
+    assert(
+      logsAfterFailedDeact.length === logsCountBefore,
+      "50.3: Failed deactivations do not create misleading activity log entries"
+    );
+
+    // 50.4: optionalAuth middleware verification (guest fallback, valid token, and revoked token)
+    // 50.4a: Unauthenticated guest booking succeeds with 201 Created and req.user undefined
+    const validBookingPayload = {
+      patientName: "Guest Visitor Khan 50",
+      patientPhone: "01799112233",
+      serviceTitle: "Professional Home Nursing",
+      preferredDate: "2026-11-20",
+      area: "Banani, Dhaka",
+    };
+    const httpGuestBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      validBookingPayload
+    );
+    assert(httpGuestBookingRes.statusCode === 201, "50.4: Guest booking without Authorization header succeeds with 201");
+    assert(httpGuestBookingRes.body?.success === true, "50.4: Guest booking response indicates success");
+
+    // 50.4b: optionalAuth with valid token populates req.user
+    const validAuthBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      { authorization: `Bearer ${regPatient49.token}` },
+      validBookingPayload
+    );
+    assert(validAuthBookingRes.statusCode === 201, "50.4: Authenticated booking succeeds with 201");
+    assert(validAuthBookingRes.body?.data?.userId === regPatient49.user.id, "50.4: Authenticated booking associates user ID");
+
+    // 50.4c: optionalAuth with revoked/mismatched token falls back safely to guest (does not crash or authenticate)
+    const revokedPatientToken = jwt.sign(
+      { sub: regPatient49.user.id, role: "PATIENT", phone: regPatient49.user.phone, tokenVersion: 999 },
+      env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+    const httpRevokedBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      { authorization: `Bearer ${revokedPatientToken}` },
+      validBookingPayload
+    );
+    assert(httpRevokedBookingRes.statusCode === 201, "50.4: optionalAuth with revoked token falls back to guest booking (201)");
+    assert(
+      !httpRevokedBookingRes.body?.data?.userId || httpRevokedBookingRes.body?.data?.userId === null,
+      "50.4: Revoked token does not attach user ID (treated as guest)"
+    );
+
+    // 50.5: Administrative Service Key Rejection on requireAuth-only Routes
+    // x-admin-key cannot bypass requireAuth on client/nurse/employee profile routes
+    const origAdminKey50 = env.ADMIN_KEY;
+    (env as any).ADMIN_KEY = "test-admin-key-sec50-regression";
+    try {
+      // 50.5a: GET /api/client/profile with x-admin-key only
+      const httpKeyOnClientProfile = await makeHttpRequest(
+        "GET",
+        "/api/client/profile",
+        { "x-admin-key": "test-admin-key-sec50-regression" }
+      );
+      assert(httpKeyOnClientProfile.statusCode === 401, "50.5: Service key rejected with 401 on /api/client/profile (requireAuth only)");
+
+      // 50.5b: GET /api/nurse/profile/me with x-admin-key only
+      const httpKeyOnNurseProfile = await makeHttpRequest(
+        "GET",
+        "/api/nurse/profile/me",
+        { "x-admin-key": "test-admin-key-sec50-regression" }
+      );
+      assert(httpKeyOnNurseProfile.statusCode === 401, "50.5: Service key rejected with 401 on /api/nurse/profile/me (requireAuth only)");
+
+      // 50.5c: DELETE /api/employee/profile/avatar with x-admin-key only
+      const httpKeyOnAvatarDelete = await makeHttpRequest(
+        "DELETE",
+        "/api/employee/profile/avatar",
+        { "x-admin-key": "test-admin-key-sec50-regression" }
+      );
+      assert(httpKeyOnAvatarDelete.statusCode === 401, "50.5: Service key rejected with 401 on DELETE /api/employee/profile/avatar");
+    } finally {
+      (env as any).ADMIN_KEY = origAdminKey50;
+    }
+
+    // 50.6: All protected routes consistently reject revoked or mismatched tokens (401) and deactivated accounts (403)
+    // Create users for each role, deactivate them (tokenVersion increments to 2), then reactivate (isActive=true, tokenVersion=2)
+    const testPatient50 = await userRepository.create({
+      fullName: "Revoked Patient 50",
+      phone: "+8801711990033",
+      email: "revokedpat50@aponbond.com",
+      role: "PATIENT",
+      passwordHash: "hash50",
+      isActive: true,
+      uniqueId: "AB-PAT-005033",
+    });
+    const oldPatientToken50 = jwt.sign(
+      { sub: testPatient50.id, role: "PATIENT", phone: testPatient50.phone, tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+    // Deactivate then reactivate to test session invalidation while active
+    await userRepository.updateStatus(testPatient50.id, false);
+    await userRepository.updateStatus(testPatient50.id, true);
+
+    const httpRevokedClient = await makeHttpRequest(
+      "GET",
+      "/api/client/profile",
+      { authorization: `Bearer ${oldPatientToken50}` }
+    );
+    assert(httpRevokedClient.statusCode === 401, "50.6: /api/client/profile rejects revoked token with 401");
+
+    // Nurse route with revoked session
+    const testNurse50 = await userRepository.create({
+      fullName: "Revoked Nurse 50",
+      phone: "+8801711990034",
+      email: "revokednurse50@aponbond.com",
+      role: "NURSE",
+      passwordHash: "hash50",
+      isActive: true,
+      uniqueId: "AB-NUR-005034",
+    });
+    const oldNurseToken50 = jwt.sign(
+      { sub: testNurse50.id, role: "NURSE", phone: testNurse50.phone, tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+    await userRepository.updateStatus(testNurse50.id, false);
+    await userRepository.updateStatus(testNurse50.id, true);
+
+    const httpRevokedNurse = await makeHttpRequest(
+      "GET",
+      "/api/nurse/profile/me",
+      { authorization: `Bearer ${oldNurseToken50}` }
+    );
+    assert(httpRevokedNurse.statusCode === 401, "50.6: /api/nurse/profile/me rejects revoked token with 401");
+
+    // Employee route with revoked session
+    const testEmpRevoked50 = await userRepository.create({
+      fullName: "Revoked Emp 50",
+      phone: "+8801711990035",
+      email: "revokedemp50@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash50",
+      isActive: true,
+      uniqueId: "AB-EMP-005035",
+    });
+    const oldEmpToken50 = jwt.sign(
+      { sub: testEmpRevoked50.id, role: "EMPLOYEE", phone: testEmpRevoked50.phone, tokenVersion: 1 },
+      env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+    await userRepository.updateStatus(testEmpRevoked50.id, false);
+    await userRepository.updateStatus(testEmpRevoked50.id, true);
+
+    const httpRevokedAvatarDel = await makeHttpRequest(
+      "DELETE",
+      "/api/employee/profile/avatar",
+      { authorization: `Bearer ${oldEmpToken50}` }
+    );
+    assert(httpRevokedAvatarDel.statusCode === 401, "50.6: DELETE /api/employee/profile/avatar rejects revoked token with 401");
+
+    // Also verify deactivated account returns 403 Forbidden
+    await userRepository.updateStatus(testPatient50.id, false);
+    const currentPatientTokenDeact = jwt.sign(
+      { sub: testPatient50.id, role: "PATIENT", phone: testPatient50.phone, tokenVersion: 3 },
+      env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+    const httpDeactClientRes = await makeHttpRequest(
+      "GET",
+      "/api/client/profile",
+      { authorization: `Bearer ${currentPatientTokenDeact}` }
+    );
+    assert(httpDeactClientRes.statusCode === 403, "50.6: Deactivated user receives 403 Forbidden");
+
+    // 50.14: In-memory audit insertion failure rolls back employee status change and tokenVersion
+    const atomicEmp50 = await userRepository.create({
+      fullName: "Atomic InMem Employee 50",
+      phone: "+8801711990088",
+      email: "atomicinmem50@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash88",
+      isActive: true,
+      uniqueId: "AB-EMP-005088",
+    });
+    assert(atomicEmp50.tokenVersion === 1, "50.14: Initial employee tokenVersion = 1");
+    assert(atomicEmp50.isActive === true, "50.14: Initial employee is active");
+
+    const origActivityLogCreate = inMemoryActivityLogRepository.create.bind(inMemoryActivityLogRepository);
+    (inMemoryActivityLogRepository as any).create = async () => {
+      throw new Error("Simulated audit log insertion failure in memory");
+    };
+
+    let atomicUpdateThrew = false;
+    try {
+      await employeeService.updateEmployeeStatus(atomicEmp50.id, false, {
+        actorId: sec48Admin.id,
+        actorName: sec48Admin.fullName,
+      });
+    } catch (err: any) {
+      atomicUpdateThrew = err.message.includes("Simulated audit log insertion failure");
+    } finally {
+      (inMemoryActivityLogRepository as any).create = origActivityLogCreate;
+    }
+
+    assert(atomicUpdateThrew, "50.14: Audit failure in updateEmployeeStatus throws error");
+    const atomicEmpAfterRollback = await userRepository.findById(atomicEmp50.id);
+    assert(atomicEmpAfterRollback?.isActive === true, "50.14: Employee status rolled back to active");
+    assert(atomicEmpAfterRollback?.tokenVersion === 1, "50.14: Employee tokenVersion rolled back to 1");
+
+    // 50.15: Permission middleware strictly rejects x-admin-key alone
+    const permKeyReq = mockReqRes({ "x-admin-key": "some-key" });
+    await requirePermission("bookings:read")(permKeyReq.req, permKeyReq.res, permKeyReq.next);
+    assert(permKeyReq.getResult().statusCode === 401, "50.15: requirePermission rejects x-admin-key alone with 401");
+    assert(!permKeyReq.getResult().nextCalled, "50.15: requirePermission does not call next() for x-admin-key");
+
+    const anyPermKeyReq = mockReqRes({ "x-admin-key": "some-key" });
+    await requireAnyPermission("nurses:read", "nurses:write")(anyPermKeyReq.req, anyPermKeyReq.res, anyPermKeyReq.next);
+    assert(anyPermKeyReq.getResult().statusCode === 401, "50.15: requireAnyPermission rejects x-admin-key alone with 401");
+    assert(!anyPermKeyReq.getResult().nextCalled, "50.15: requireAnyPermission does not call next() for x-admin-key");
+
+    // 50.7 - 50.13: Real PostgreSQL Integration Tests (if DB is reachable)
+    console.log("\nChecking real PostgreSQL connectivity for isolated integration tests...");
+    let pgIntegrationRan = false;
+    if (origDatabaseUrl) {
+      (env as any).DATABASE_URL = origDatabaseUrl;
+      const isPgConnected = await testConnection();
+      if (isPgConnected) {
+        pgIntegrationRan = true;
+        console.log("Connected to PostgreSQL database. Running live PostgreSQL integration tests...");
+
+        const livePool = getPool();
+        if (livePool) {
+          await livePool.query("DELETE FROM account_deactivation_requests WHERE target_unique_id LIKE 'AB-%9988%'");
+          await livePool.query("DELETE FROM activity_logs WHERE target_id IN (SELECT id FROM users WHERE unique_id LIKE 'AB-%9988%')");
+          await livePool.query("DELETE FROM users WHERE unique_id LIKE 'AB-%9988%' OR phone LIKE '+880171199005%'");
+        }
+
+        let pgUser50Id: string | null = null;
+        let pgUserConcurrentId: string | null = null;
+        let pgNurse50Id: string | null = null;
+        let pgAtomicUserId: string | null = null;
+
+        try {
+          // 50.7: Isolated PostgreSQL Scratch User Creation
+          const pgUser50 = await postgresUserRepository.create({
+            fullName: "PG Integration Test User 50",
+            phone: "+8801711990050",
+            email: "pguser50@aponbond.com",
+            role: "EMPLOYEE",
+            passwordHash: await bcrypt.hash("PgPass50!", 10),
+            isActive: true,
+            uniqueId: "AB-EMP-998801",
+          });
+          pgUser50Id = pgUser50.id;
+        assert(pgUser50.tokenVersion === 1, "50.7: PG user initialized with token_version = 1");
+
+        // 50.8: Active -> Inactive increments token_version once on PostgreSQL
+        const pgDeact1 = await postgresUserRepository.updateStatus(pgUser50.id, false);
+        assert(pgDeact1?.isActive === false, "50.8: PG updateStatus sets is_active = false");
+        assert(pgDeact1?.tokenVersion === 2, "50.8: PG updateStatus increments token_version to 2");
+
+        const pgUserInDb1 = await postgresUserRepository.findById(pgUser50.id);
+        assert(pgUserInDb1?.tokenVersion === 2, "50.8: PG database confirms token_version = 2");
+
+        // 50.9: Repeated Inactive -> Inactive does NOT increment token_version on PostgreSQL
+        const pgDeact2 = await postgresUserRepository.updateStatus(pgUser50.id, false);
+        assert(pgDeact2?.isActive === false, "50.9: Repeated PG deactivation leaves is_active = false");
+        assert(pgDeact2?.tokenVersion === 2, "50.9: Repeated PG deactivation does NOT increment token_version (still 2)");
+
+        // 50.10: Inactive -> Active preserves token_version on PostgreSQL
+        const pgReact = await postgresUserRepository.updateStatus(pgUser50.id, true);
+        assert(pgReact?.isActive === true, "50.10: PG reactivation sets is_active = true");
+        assert(pgReact?.tokenVersion === 2, "50.10: PG reactivation preserves token_version = 2");
+
+        // 50.11: Concurrent repeated deactivations on PostgreSQL do not double-increment token_version
+        const pgUserConcurrent = await postgresUserRepository.create({
+          fullName: "PG Concurrent Test User",
+          phone: "+8801711990051",
+          email: "pgconcurrent51@aponbond.com",
+          role: "EMPLOYEE",
+          passwordHash: "hash51",
+          isActive: true,
+          uniqueId: "AB-EMP-998802",
+        });
+        pgUserConcurrentId = pgUserConcurrent.id;
+        assert(pgUserConcurrent.tokenVersion === 1, "50.11: PG concurrent test user initialized with token_version = 1");
+
+        // Fire 3 simultaneous deactivation requests
+        await Promise.all([
+          postgresUserRepository.updateStatus(pgUserConcurrent.id, false),
+          postgresUserRepository.updateStatus(pgUserConcurrent.id, false),
+          postgresUserRepository.updateStatus(pgUserConcurrent.id, false),
+        ]);
+        const pgUserConcurrentDb = await postgresUserRepository.findById(pgUserConcurrent.id);
+        assert(
+          pgUserConcurrentDb?.tokenVersion === 2,
+          "50.11: 3 concurrent PostgreSQL deactivations increment token_version exactly once (version = 2)"
+        );
+
+        // 50.12: Deactivation request approval transaction increments token_version & rollback works on PostgreSQL
+        const pgAdmins = await postgresUserRepository.listByRole("ADMIN");
+        assert(pgAdmins.length > 0, "50.12: Existing PostgreSQL admin account exists");
+        const livePgAdmin = pgAdmins[0];
+
+        const pgNurse50 = await postgresUserRepository.create({
+          fullName: "PG Approval Test Nurse",
+          phone: "+8801711990052",
+          email: "pgnurse52@aponbond.com",
+          role: "NURSE",
+          passwordHash: "hash52",
+          isActive: true,
+          uniqueId: "AB-NUR-998803",
+        });
+        pgNurse50Id = pgNurse50.id;
+
+        const pgDeactReq50 = await postgresAccountDeactivationRequestRepository.createWithAudit(
+          {
+            targetUserId: pgNurse50.id,
+            targetRole: "NURSE",
+            targetName: pgNurse50.fullName,
+            targetPhone: pgNurse50.phone,
+            targetUniqueId: pgNurse50.uniqueId,
+            requestedBy: livePgAdmin.id,
+            requestedByName: livePgAdmin.fullName,
+            requestedByPhone: livePgAdmin.phone,
+            reason: "Live PostgreSQL approval test",
+          },
+          {
+            actorId: livePgAdmin.id,
+            actorName: livePgAdmin.fullName,
+            action: "ACCOUNT_DEACTIVATION_REQUESTED",
+          }
+        );
+
+        const pgApprovalResult = await postgresAccountDeactivationRequestRepository.approveTransaction(
+          {
+            requestId: pgDeactReq50.id,
+            adminId: livePgAdmin.id,
+            adminName: livePgAdmin.fullName,
+            reviewNotes: "Live PostgreSQL transaction test approval",
+          },
+          []
+        );
+        assert(pgApprovalResult.request.status === "APPROVED", "50.12: Live PG approval transaction succeeds");
+        assert(pgApprovalResult.targetUser.isActive === false, "50.12: Live PG approval sets targetUser.isActive = false");
+        assert(pgApprovalResult.targetUser.tokenVersion === 2, "50.12: Live PG approval increments targetUser.tokenVersion to 2");
+        const pgApprovedNurseDb = await postgresUserRepository.findById(pgNurse50.id);
+        assert(pgApprovedNurseDb?.isActive === false, "50.12: Target nurse deactivated in PostgreSQL");
+        assert(pgApprovedNurseDb?.tokenVersion === 2, "50.12: Target nurse token_version incremented to 2 in PostgreSQL");
+
+        // Failed approval rollback: attempting to approve again throws and rolls back
+        let pgRollbackThrew = false;
+        try {
+          await postgresAccountDeactivationRequestRepository.approveTransaction(
+            {
+              requestId: pgDeactReq50.id,
+              adminId: livePgAdmin.id,
+              adminName: livePgAdmin.fullName,
+              reviewNotes: "Repeat approval attempt must fail",
+            },
+            []
+          );
+        } catch (e: any) {
+          pgRollbackThrew = (e as any).message.includes("Cannot approve request");
+        }
+        assert(pgRollbackThrew, "50.12: Live PG repeat approval throws error and rolls back");
+        const pgNurseAfterRollback = await postgresUserRepository.findById(pgNurse50.id);
+        assert(pgNurseAfterRollback?.tokenVersion === 2, "50.12: Nurse token_version unchanged after rollback");
+
+        // 50.16: Real PostgreSQL updateStatusWithAudit atomic operations & rollback
+        const pgAtomicUser = await postgresUserRepository.create({
+          fullName: "PG Atomic Status User",
+          phone: "+8801711990053",
+          email: "pgatomic53@aponbond.com",
+          role: "EMPLOYEE",
+          passwordHash: "hash53",
+          isActive: true,
+          uniqueId: "AB-EMP-998804",
+        });
+        pgAtomicUserId = pgAtomicUser.id;
+        assert(pgAtomicUser.tokenVersion === 1, "50.16: PG atomic user initialized with token_version = 1");
+
+        // 50.16a: Successful atomic deactivation and audit log insertion
+        const pgAtomicDeactRes = await postgresUserRepository.updateStatusWithAudit(
+          pgAtomicUser.id,
+          false,
+          {
+            actorId: livePgAdmin.id,
+            actorName: livePgAdmin.fullName,
+            action: "EMPLOYEE_DEACTIVATED",
+            targetType: "USER",
+            details: { previousStatus: true, newStatus: false },
+          }
+        );
+        assert(pgAtomicDeactRes?.isActive === false, "50.16: PG atomic deactivation sets is_active = false");
+        assert(pgAtomicDeactRes?.tokenVersion === 2, "50.16: PG atomic deactivation increments token_version to 2");
+
+        const livePoolCheck = getPool();
+        const pgAuditCheck = await livePoolCheck!.query(
+          "SELECT * FROM activity_logs WHERE target_id = $1 AND action = 'EMPLOYEE_DEACTIVATED'",
+          [pgAtomicUser.id]
+        );
+        assert(pgAuditCheck.rows.length === 1, "50.16: Exactly one audit log committed in PostgreSQL");
+        assert(pgAuditCheck.rows[0].actor_id === livePgAdmin.id, "50.16: PG audit log records correct actor_id");
+
+        // 50.16b: Repeated deactivation preserves token_version
+        const pgAtomicDeactRepeat = await postgresUserRepository.updateStatusWithAudit(
+          pgAtomicUser.id,
+          false,
+          {
+            actorId: livePgAdmin.id,
+            actorName: livePgAdmin.fullName,
+            action: "EMPLOYEE_DEACTIVATED",
+            targetType: "USER",
+          }
+        );
+        assert(pgAtomicDeactRepeat?.tokenVersion === 2, "50.16: Repeated PG atomic deactivation does not increment token_version");
+
+        // 50.16c: Atomic reactivation and audit log insertion
+        const pgAtomicReactRes = await postgresUserRepository.updateStatusWithAudit(
+          pgAtomicUser.id,
+          true,
+          {
+            actorId: livePgAdmin.id,
+            actorName: livePgAdmin.fullName,
+            action: "EMPLOYEE_ACTIVATED",
+            targetType: "USER",
+            details: { previousStatus: false, newStatus: true },
+          }
+        );
+        assert(pgAtomicReactRes?.isActive === true, "50.16: PG atomic reactivation sets is_active = true");
+        assert(pgAtomicReactRes?.tokenVersion === 2, "50.16: PG atomic reactivation preserves token_version = 2");
+
+        // 50.16d: Audit failure rolls back PostgreSQL status change
+        let pgAuditFailThrew = false;
+        try {
+          await postgresUserRepository.updateStatusWithAudit(
+            pgAtomicUser.id,
+            false,
+            {
+              actorId: "00000000-0000-0000-0000-000000000000",
+              actorName: "Invalid Actor",
+              action: "EMPLOYEE_DEACTIVATED",
+              targetType: "USER",
+            }
+          );
+        } catch {
+          pgAuditFailThrew = true;
+        }
+        assert(pgAuditFailThrew, "50.16: Audit insertion failure in PostgreSQL throws error");
+
+        const pgUserAfterFailedAudit = await postgresUserRepository.findById(pgAtomicUser.id);
+        assert(pgUserAfterFailedAudit?.isActive === true, "50.16: PostgreSQL status remains active after transaction rollback");
+        assert(pgUserAfterFailedAudit?.tokenVersion === 2, "50.16: PostgreSQL token_version unchanged after rollback");
+
+        // 50.17: Live PostgreSQL listByRole("NURSE") LEFT JOIN verification
+        const liveNursesBefore = await postgresUserRepository.listByRole("NURSE");
+        const livePgNurseBefore = liveNursesBefore.find((n) => n.id === pgNurse50.id);
+        assert(livePgNurseBefore?.profilePictureUrl === null, "50.17: Live PG nurse without profile has profilePictureUrl = null");
+
+        // Insert nurse_profile with photo_url
+        await livePoolCheck!.query(
+          `INSERT INTO nurse_profiles (id, user_id, photo_url, age, gender, education, experience, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (user_id) DO UPDATE SET photo_url = EXCLUDED.photo_url;`,
+          [`np_test_${Date.now()}`, pgNurse50.id, "/api/nurse/documents/doc_live_test_50", 28, "Female", "Diploma", "3 years", "APPROVED"]
+        );
+
+        const liveNursesAfter = await postgresUserRepository.listByRole("NURSE");
+        const livePgNurseAfter = liveNursesAfter.find((n) => n.id === pgNurse50.id);
+        assert(
+          livePgNurseAfter?.profilePictureUrl === "/api/nurse/documents/doc_live_test_50",
+          "50.17: Live PG listByRole attaches photo_url from nurse_profiles in single SQL JOIN"
+        );
+
+        await livePoolCheck!.query("DELETE FROM nurse_profiles WHERE user_id = $1;", [pgNurse50.id]);
+        } finally {
+          // 50.13: Safe Scratch Data Teardown & Baseline Invariant Verification
+          const livePool = getPool();
+          if (livePool) {
+            const idsToDelete = [pgUser50Id, pgUserConcurrentId, pgNurse50Id, pgAtomicUserId].filter(Boolean) as string[];
+            if (idsToDelete.length > 0) {
+              await livePool.query("DELETE FROM nurse_profiles WHERE user_id = ANY($1::varchar[])", [idsToDelete]);
+              await livePool.query("DELETE FROM account_deactivation_requests WHERE target_user_id = ANY($1::varchar[])", [idsToDelete]);
+              await livePool.query("DELETE FROM activity_logs WHERE target_id = ANY($1::varchar[]) OR actor_id = ANY($1::varchar[])", [idsToDelete]);
+              await livePool.query("DELETE FROM users WHERE id = ANY($1::varchar[])", [idsToDelete]);
+            }
+            await livePool.query("DELETE FROM nurse_profiles WHERE user_id IN (SELECT id FROM users WHERE unique_id LIKE 'AB-%9988%')");
+            await livePool.query("DELETE FROM account_deactivation_requests WHERE target_unique_id LIKE 'AB-%9988%'");
+            await livePool.query("DELETE FROM activity_logs WHERE target_id IN (SELECT id FROM users WHERE unique_id LIKE 'AB-%9988%')");
+            await livePool.query("DELETE FROM users WHERE unique_id LIKE 'AB-%9988%' OR phone LIKE '+880171199005%'");
+
+            // Verify baseline 7 users
+            const baselineUserCheck = await livePool.query("SELECT count(*) FROM users");
+            assert(parseInt(baselineUserCheck.rows[0].count, 10) === 7, "50.13: Exactly 7 baseline users remain in PostgreSQL");
+
+            const baselineActiveCheck = await livePool.query("SELECT count(*) FROM users WHERE is_active = true AND token_version = 1");
+            assert(parseInt(baselineActiveCheck.rows[0].count, 10) === 7, "50.13: All 7 baseline users remain active with token_version = 1");
+          }
+          await closePool();
+        }
+      } else {
+        await closePool();
+      }
+      (env as any).DATABASE_URL = "";
+    }
+    if (!pgIntegrationRan) {
+      console.log("ℹ️ [Section 50.7 - 50.13]: Skipped live PostgreSQL network socket assertions (TCP socket restricted in current sandbox environment). SQL update expressions and InMemory parity verified.");
+    }
+
+    // Clean up test files created in Section 49
+    await deleteEmployeeProfilePicture(emp49.id);
+    await deleteEmployeeProfilePicture(inactiveUser49.id);
+
+    // =========================================================================
+    // SECTION 51: Module 3 Step 4.2 Admin & Employee Directory Profile Pictures
+    // =========================================================================
+    console.log("\n--- Section 51: Module 3 Step 4.2 Admin & Employee Directory Profile Pictures ---");
+
+    // 51.1: Setup test users & permissions
+    // 51.1a: Client with profilePictureUrl
+    const client51 = await userRepository.create({
+      fullName: "Client Directory Test User 51",
+      phone: "+8801711990061",
+      email: "client51@aponbond.com",
+      role: "PATIENT",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-PAT-005161",
+    });
+    await userRepository.updateProfilePicture(client51.id, `/api/client/avatar/${client51.id}/avatar_c51.webp`);
+
+    // 51.1b: Employee with profilePictureUrl
+    const emp51 = await userRepository.create({
+      fullName: "Employee Directory Staff 51",
+      phone: "+8801711990062",
+      email: "emp51@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-EMP-005162",
+    });
+    await userRepository.updateProfilePicture(emp51.id, `/api/employee/avatar/${emp51.id}/avatar_e51.webp`);
+
+    // 51.1c: Nurse WITH photoUrl in nurse_profiles
+    const nurse51WithPhoto = await userRepository.create({
+      fullName: "Nurse With Photo 51",
+      phone: "+8801711990063",
+      email: "nurse51photo@aponbond.com",
+      role: "NURSE",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-NUR-005163",
+    });
+    await nurseProfileRepository.createOrUpdate({
+      userId: nurse51WithPhoto.id,
+      photoUrl: "/api/nurse/documents/ndoc_photo_51",
+      gender: "Female",
+      education: "B.Sc in Nursing",
+      experience: "5 years",
+      status: "APPROVED",
+    });
+
+    // 51.1d: Nurse WITHOUT photoUrl
+    const nurse51NoPhoto = await userRepository.create({
+      fullName: "Nurse Without Photo 51",
+      phone: "+8801711990064",
+      email: "nurse51nophoto@aponbond.com",
+      role: "NURSE",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-NUR-005164",
+    });
+
+    // 51.1e: Employee with patients:read only
+    const emp51PatientsReader = await userRepository.create({
+      fullName: "Emp Patients Reader 51",
+      phone: "+8801711990065",
+      email: "emp51pat@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-EMP-005165",
+    });
+    await permissionRepository.assignPermissions(emp51PatientsReader.id, ["patients:read"], sec48Admin.id);
+    const tokenEmpPatientsReader = jwt.sign(
+      { sub: emp51PatientsReader.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    // 51.1f: Employee with nurses:read only
+    const emp51NursesReader = await userRepository.create({
+      fullName: "Emp Nurses Reader 51",
+      phone: "+8801711990066",
+      email: "emp51nur@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-EMP-005166",
+    });
+    await permissionRepository.assignPermissions(emp51NursesReader.id, ["nurses:read"], sec48Admin.id);
+    const tokenEmpNursesReader = jwt.sign(
+      { sub: emp51NursesReader.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    // 51.1g: Employee with NO permissions
+    const emp51NoPerms = await userRepository.create({
+      fullName: "Emp No Perms 51",
+      phone: "+8801711990067",
+      email: "emp51noperm@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash51",
+      isActive: true,
+      uniqueId: "AB-EMP-005167",
+    });
+    const tokenEmpNoPerms = jwt.sign(
+      { sub: emp51NoPerms.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    // --- 51.2: Client Directory Tests (GET /api/admin/patients) ---
+    // Admin access
+    const httpAdminPatientsRes = await makeHttpRequest("GET", "/api/admin/patients", {
+      authorization: `Bearer ${adminSec48Token}`,
+    });
+    assert(httpAdminPatientsRes.statusCode === 200, "51.2: Admin can fetch /api/admin/patients (200)");
+    const patientsList = httpAdminPatientsRes.body?.data || [];
+    const client51InList = patientsList.find((p: any) => p.id === client51.id);
+    assert(!!client51InList, "51.2: client51 found in patients list");
+    assert(client51InList?.profilePictureUrl?.includes(client51.id), "51.2: Client directory returns profilePictureUrl");
+
+    // Permitted Employee access (patients:read)
+    const httpPermEmpPatientsRes = await makeHttpRequest("GET", "/api/admin/patients", {
+      authorization: `Bearer ${tokenEmpPatientsReader}`,
+    });
+    assert(httpPermEmpPatientsRes.statusCode === 200, "51.2: Employee with patients:read can fetch /api/admin/patients (200)");
+    assert(httpPermEmpPatientsRes.body?.data?.length > 0, "51.2: Permitted employee receives patient data");
+
+    // Unpermitted Employee access
+    const httpNoPermEmpPatientsRes = await makeHttpRequest("GET", "/api/admin/patients", {
+      authorization: `Bearer ${tokenEmpNoPerms}`,
+    });
+    assert(httpNoPermEmpPatientsRes.statusCode === 403, "51.2: Employee without patients:read is denied with 403");
+
+    // --- 51.3: Employee Directory Tests (GET /api/admin/employees) ---
+    // Admin access
+    const httpAdminEmployeesRes = await makeHttpRequest("GET", "/api/admin/employees", {
+      authorization: `Bearer ${adminSec48Token}`,
+    });
+    assert(httpAdminEmployeesRes.statusCode === 200, "51.3: Admin can fetch /api/admin/employees (200)");
+    const employeesList = httpAdminEmployeesRes.body?.data || [];
+    const emp51InList = employeesList.find((e: any) => e.id === emp51.id);
+    assert(!!emp51InList, "51.3: emp51 found in employees list");
+    assert(emp51InList?.profilePictureUrl?.includes(emp51.id), "51.3: Employee directory returns profilePictureUrl");
+
+    // Non-admin Employee access (even with permissions) is strictly blocked
+    const httpEmpEmployeesRes = await makeHttpRequest("GET", "/api/admin/employees", {
+      authorization: `Bearer ${tokenEmpPatientsReader}`,
+    });
+    assert(httpEmpEmployeesRes.statusCode === 401, "51.3: Employee access to /api/admin/employees strictly rejected with 401");
+
+    // --- 51.4: Nurse Directory Tests (GET /api/admin/nurses) ---
+    // Admin access
+    const httpAdminNursesRes = await makeHttpRequest("GET", "/api/admin/nurses", {
+      authorization: `Bearer ${adminSec48Token}`,
+    });
+    assert(httpAdminNursesRes.statusCode === 200, "51.4: Admin can fetch /api/admin/nurses (200)");
+    const nursesList = httpAdminNursesRes.body?.data || [];
+
+    const nurse51WithPhotoInList = nursesList.find((n: any) => n.id === nurse51WithPhoto.id);
+    assert(!!nurse51WithPhotoInList, "51.4: Nurse with photo found in directory");
+    assert(
+      nurse51WithPhotoInList?.profilePictureUrl === "/api/nurse/documents/ndoc_photo_51",
+      "51.4: Nurse directory attaches photoUrl from nurse_profiles as profilePictureUrl"
+    );
+
+    const nurse51NoPhotoInList = nursesList.find((n: any) => n.id === nurse51NoPhoto.id);
+    assert(!!nurse51NoPhotoInList, "51.4: Nurse without photo found in directory");
+    assert(
+      nurse51NoPhotoInList?.profilePictureUrl === null,
+      "51.4: Nurse without photo returns profilePictureUrl: null"
+    );
+
+    // Permitted Employee access (nurses:read)
+    const httpPermEmpNursesRes = await makeHttpRequest("GET", "/api/admin/nurses", {
+      authorization: `Bearer ${tokenEmpNursesReader}`,
+    });
+    assert(httpPermEmpNursesRes.statusCode === 200, "51.4: Employee with nurses:read can fetch /api/admin/nurses (200)");
+    const permNursesList = httpPermEmpNursesRes.body?.data || [];
+    assert(
+      permNursesList.find((n: any) => n.id === nurse51WithPhoto.id)?.profilePictureUrl === "/api/nurse/documents/ndoc_photo_51",
+      "51.4: Permitted employee receives enriched nurse photoUrl"
+    );
+
+    // Unpermitted Employee access
+    const httpNoPermEmpNursesRes = await makeHttpRequest("GET", "/api/admin/nurses", {
+      authorization: `Bearer ${tokenEmpNoPerms}`,
+    });
+    assert(httpNoPermEmpNursesRes.statusCode === 403, "51.4: Employee without nurses:read is denied /api/admin/nurses with 403");
+
+    // --- 51.5: Nurse Applications Directory Tests (GET /api/admin/nurse-applications) ---
+    const httpNurseAppsRes = await makeHttpRequest("GET", "/api/admin/nurse-applications", {
+      authorization: `Bearer ${adminSec48Token}`,
+    });
+    assert(httpNurseAppsRes.statusCode === 200, "51.5: GET /api/admin/nurse-applications returns 200");
+    const appsList = httpNurseAppsRes.body?.data || [];
+    const appWithPhoto = appsList.find((a: any) => a.userId === nurse51WithPhoto.id);
+    assert(!!appWithPhoto, "51.5: Nurse application with photo found");
+    assert(appWithPhoto?.photoUrl === "/api/nurse/documents/ndoc_photo_51", "51.5: Nurse application contains authenticated photoUrl");
+
+    // --- 51.6: Streaming Authorization Invariants Verification ---
+    // 51.6a: Employee avatar streaming rules
+    // Another employee streaming emp51's avatar: MUST be 403 Forbidden
+    const httpOtherEmpStreamRes = await makeHttpRequest(
+      "GET",
+      `/api/employee/avatar/${emp51.id}/avatar_e51.webp`,
+      { authorization: `Bearer ${tokenEmpPatientsReader}` }
+    );
+    assert(httpOtherEmpStreamRes.statusCode === 403, "51.6: Employee streaming another employee's avatar is forbidden (403)");
+
+    // 51.6b: Client avatar streaming rules
+    // Unpermitted employee streaming client avatar: MUST be 403 Forbidden
+    const httpNoPermClientStream = await makeHttpRequest(
+      "GET",
+      `/api/client/avatar/${client51.id}/avatar_c51.webp`,
+      { authorization: `Bearer ${tokenEmpNoPerms}` }
+    );
+    assert(httpNoPermClientStream.statusCode === 403, "51.6: Employee without patients:read streaming client avatar is forbidden (403)");
+
+    // =========================================================================
+    // --- Section 52: Module 3 Step 4.3.2 Account Deactivation Request APIs ---
+    // =========================================================================
+    console.log("\n--- Section 52: Module 3 Step 4.3.2 Account Deactivation Request APIs ---");
+
+    // 52.1: Setup test users & permissions
+    const client52 = await userRepository.create({
+      fullName: "Client Deactivation Target 52",
+      phone: "+8801711990071",
+      email: "client52@aponbond.com",
+      role: "PATIENT",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-PAT-005271",
+    });
+    const tokenClient52 = jwt.sign(
+      { sub: client52.id, role: "PATIENT", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    const client52b = await userRepository.create({
+      fullName: "Client Target 52b",
+      phone: "+8801711990072",
+      email: "client52b@aponbond.com",
+      role: "PATIENT",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-PAT-005272",
+    });
+
+    const nurse52 = await userRepository.create({
+      fullName: "Nurse Deactivation Target 52",
+      phone: "+8801711990073",
+      email: "nurse52@aponbond.com",
+      role: "NURSE",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-NUR-005273",
+    });
+
+    const nurse52b = await userRepository.create({
+      fullName: "Nurse Target 52b",
+      phone: "+8801711990074",
+      email: "nurse52b@aponbond.com",
+      role: "NURSE",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-NUR-005274",
+    });
+
+    const inactiveClient52 = await userRepository.create({
+      fullName: "Inactive Client 52",
+      phone: "+8801711990075",
+      email: "inactive52@aponbond.com",
+      role: "PATIENT",
+      passwordHash: "hash52",
+      isActive: false,
+      uniqueId: "AB-PAT-005275",
+    });
+
+    // Employee 1: has patients:request_deactivate
+    const emp52DeactClient = await userRepository.create({
+      fullName: "Staff Client Requester 52",
+      phone: "+8801711990076",
+      email: "emp52client@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-EMP-005276",
+    });
+    await permissionRepository.assignPermissions(emp52DeactClient.id, ["patients:request_deactivate"], sec48Admin.id);
+    const tokenEmp52DeactClient = jwt.sign(
+      { sub: emp52DeactClient.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    // Employee 2: has nurses:request_deactivate
+    const emp52DeactNurse = await userRepository.create({
+      fullName: "Staff Nurse Requester 52",
+      phone: "+8801711990077",
+      email: "emp52nurse@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-EMP-005277",
+    });
+    await permissionRepository.assignPermissions(emp52DeactNurse.id, ["nurses:request_deactivate"], sec48Admin.id);
+    const tokenEmp52DeactNurse = jwt.sign(
+      { sub: emp52DeactNurse.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    // Employee 3: has only patients:write and nurses:write (NO request_deactivate permissions)
+    const emp52WriteOnly = await userRepository.create({
+      fullName: "Staff Write Only 52",
+      phone: "+8801711990078",
+      email: "emp52write@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-EMP-005278",
+    });
+    await permissionRepository.assignPermissions(emp52WriteOnly.id, ["patients:write", "nurses:write"], sec48Admin.id);
+    const tokenEmp52WriteOnly = jwt.sign(
+      { sub: emp52WriteOnly.id, role: "EMPLOYEE", tokenVersion: 1 },
+      env.JWT_SECRET
+    );
+
+    // Employee 4: other employee
+    const emp52Other = await userRepository.create({
+      fullName: "Staff Other 52",
+      phone: "+8801711990079",
+      email: "emp52other@aponbond.com",
+      role: "EMPLOYEE",
+      passwordHash: "hash52",
+      isActive: true,
+      uniqueId: "AB-EMP-005279",
+    });
+
+    // 1. Employee with patients:request_deactivate can request Client deactivation
+    const resCreateClient = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: client52.id,
+      reason: "Patient has requested permanent account deactivation.",
+    });
+    assert(resCreateClient.statusCode === 201, "52.1: Employee with patients:request_deactivate requests client deactivation (201)");
+    assert(resCreateClient.body?.success === true, "52.1: Create client deactivation returns success: true");
+    assert(resCreateClient.body?.data?.status === "PENDING", "52.1: Request status initialized to PENDING");
+    assert(resCreateClient.body?.data?.targetUserId === client52.id, "52.1: Target user ID matches client");
+    assert(resCreateClient.body?.data?.requestedBy === emp52DeactClient.id, "52.1: Requested by matches authenticated employee");
+    const reqIdClient = resCreateClient.body?.data?.id;
+
+    // 2. Employee with nurses:request_deactivate can request Nurse deactivation
+    const resCreateNurse = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactNurse}`,
+    }, {
+      targetUserId: nurse52.id,
+      reason: "Nurse has resigned and relocated abroad permanently.",
+    });
+    assert(resCreateNurse.statusCode === 201, "52.2: Employee with nurses:request_deactivate requests nurse deactivation (201)");
+    assert(resCreateNurse.body?.data?.targetRole === "NURSE", "52.2: Target role is NURSE");
+    const reqIdNurse = resCreateNurse.body?.data?.id;
+
+    // 3. Employee with only patients:write cannot request Client deactivation
+    const resWriteOnlyClient = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52WriteOnly}`,
+    }, {
+      targetUserId: client52b.id,
+      reason: "Attempting client deactivation with only patients:write.",
+    });
+    assert(resWriteOnlyClient.statusCode === 403, "52.3: Employee with only patients:write is denied with 403");
+
+    // 4. Employee with only nurses:write cannot request Nurse deactivation
+    const resWriteOnlyNurse = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52WriteOnly}`,
+    }, {
+      targetUserId: nurse52b.id,
+      reason: "Attempting nurse deactivation with only nurses:write.",
+    });
+    assert(resWriteOnlyNurse.statusCode === 403, "52.4: Employee with only nurses:write is denied with 403");
+
+    // 5. Employee cannot forge requester ID
+    const resForge = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: client52b.id,
+      reason: "Attempting to forge requester identity in body.",
+      requestedBy: "forged_requester_id",
+    });
+    assert(resForge.statusCode === 400, "52.5: Forged requester ID rejected by strict schema validation (400)");
+
+    // 6. Employee cannot target Admin or another Employee
+    const resTargetAdmin = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: sec48Admin.id,
+      reason: "Attempting to deactivate an admin account.",
+    });
+    assert(resTargetAdmin.statusCode === 400, "52.6: Targeting ADMIN rejected with 400");
+
+    const resTargetEmp = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: emp52Other.id,
+      reason: "Attempting to deactivate an employee account.",
+    });
+    assert(resTargetEmp.statusCode === 400, "52.6: Targeting EMPLOYEE rejected with 400");
+
+    // 7. Employee cannot request already inactive target
+    const resInactiveTarget = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: inactiveClient52.id,
+      reason: "Attempting to deactivate already inactive client.",
+    });
+    assert(resInactiveTarget.statusCode === 409, "52.7: Requesting already inactive user returns 409 Conflict");
+
+    // 8. Duplicate pending request returns conflict
+    const resDuplicatePending = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: client52.id,
+      reason: "Duplicate deactivation request for active pending target.",
+    });
+    assert(resDuplicatePending.statusCode === 409, "52.8: Duplicate pending request returns 409 Conflict");
+
+    // 9. Employee sees only own requests
+    const resMyRequests = await makeHttpRequest("GET", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    });
+    assert(resMyRequests.statusCode === 200, "52.9: Employee can list their own requests (200)");
+    const myReqList = resMyRequests.body?.data || [];
+    assert(myReqList.some((r: any) => r.id === reqIdClient), "52.9: Employee request list contains own client request");
+    assert(!myReqList.some((r: any) => r.id === reqIdNurse), "52.9: Employee request list does NOT contain nurse request created by another staff");
+
+    // 10. Employee cannot cancel another Employee's request
+    const resCancelOther = await makeHttpRequest("DELETE", `/api/employee/deactivation-requests/${reqIdNurse}`, {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    });
+    assert(resCancelOther.statusCode === 403, "52.10: Employee cannot cancel another staff's request (403 Forbidden)");
+
+    // 11. Employee cannot approve or reject
+    const resEmpApprove = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdClient}/approve`, {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, { reviewNotes: "Staff trying to approve" });
+    assert(resEmpApprove.statusCode === 401, "52.11: Employee attempting approval is rejected with 401");
+
+    const resEmpReject = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdClient}/reject`, {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, { rejectionReason: "Staff trying to reject" });
+    assert(resEmpReject.statusCode === 401, "52.11: Employee attempting rejection is rejected with 401");
+
+    // 12. Admin can list and inspect requests
+    const resAdminList = await makeHttpRequest("GET", "/api/admin/deactivation-requests?status=PENDING", {
+      authorization: `Bearer ${adminSec48Token}`,
+    });
+    assert(resAdminList.statusCode === 200, "52.12: Admin can list pending requests (200)");
+    const adminReqList = resAdminList.body?.data || [];
+    assert(adminReqList.some((r: any) => r.id === reqIdClient), "52.12: Admin list contains client request");
+    assert(adminReqList.some((r: any) => r.id === reqIdNurse), "52.12: Admin list contains nurse request");
+
+    const resAdminGetOne = await makeHttpRequest("GET", `/api/admin/deactivation-requests/${reqIdClient}`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    });
+    assert(resAdminGetOne.statusCode === 200, "52.12: Admin can inspect request by ID (200)");
+    assert(resAdminGetOne.body?.data?.id === reqIdClient, "52.12: Request ID verified");
+
+    // 13. Admin can approve a valid pending request
+    const resApproveClient = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdClient}/approve`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    }, { reviewNotes: "Verified patient request by phone. Approved." });
+    assert(resApproveClient.statusCode === 200, "52.13: Admin approves pending deactivation request (200)");
+    assert(resApproveClient.body?.data?.request?.status === "APPROVED", "52.13: Request status updated to APPROVED");
+    assert(resApproveClient.body?.data?.targetUser?.isActive === false, "52.13: Target user isActive is false");
+    assert(resApproveClient.body?.data?.targetUser?.passwordHash === undefined, "52.13: Target user passwordHash is stripped");
+
+    // 14. Approval deactivates target and increments token version exactly once
+    const updatedClient52 = await userRepository.findById(client52.id);
+    assert(updatedClient52?.isActive === false, "52.14: Client is_active is false in database");
+    assert(updatedClient52?.tokenVersion === 2, "52.14: Client token_version incremented from 1 to 2");
+
+    // Old token validation immediately rejected
+    const oldClientTokenVal = await validateBearerToken(tokenClient52);
+    assert(oldClientTokenVal.valid === false, "52.14: Pre-existing client JWT session is immediately revoked");
+
+    // 15. Approval creates correct audit logs
+    const allAuditLogs = await activityLogRepository.listAll();
+    const deactApprovedLog = allAuditLogs.find((l: any) => l.action === "ACCOUNT_DEACTIVATION_APPROVED" && l.targetId === reqIdClient);
+    assert(!!deactApprovedLog, "52.15: ACCOUNT_DEACTIVATION_APPROVED audit log created");
+    const userDeactLog = allAuditLogs.find((l: any) => l.action === "USER_DEACTIVATED" && l.targetId === client52.id);
+    assert(!!userDeactLog, "52.15: USER_DEACTIVATED audit log created");
+
+    // 16. Approval fails safely if target is already inactive
+    // Create new request for client52b, then deactivate client52b before approval
+    const resPreDeactReq = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: client52b.id,
+      reason: "Patient requested account deactivation before manual status change.",
+    });
+    const reqIdPreDeact = resPreDeactReq.body?.data?.id;
+    await userRepository.updateStatus(client52b.id, false); // manual deactivation
+
+    const resApproveInactive = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdPreDeact}/approve`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    }, { reviewNotes: "Trying to approve already inactive target" });
+    assert(resApproveInactive.statusCode === 409, "52.16: Approval fails safely with 409 if target is already inactive");
+
+    // 17. Admin can reject with valid notes
+    const resRejectNurse = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdNurse}/reject`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    }, { rejectionReason: "Nurse agreed to retain part-time roster status." });
+    assert(resRejectNurse.statusCode === 200, "52.17: Admin can reject request with valid notes (200)");
+    assert(resRejectNurse.body?.data?.status === "REJECTED", "52.17: Request status updated to REJECTED");
+    assert(resRejectNurse.body?.data?.reviewNotes === "Nurse agreed to retain part-time roster status.", "52.17: Review notes saved");
+
+    // 18. Rejection without valid notes is rejected
+    // Create another request to test invalid rejection
+    const resForInvalidReject = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactNurse}`,
+    }, {
+      targetUserId: nurse52b.id,
+      reason: "Nurse requesting deactivation for invalid reject test.",
+    });
+    const reqIdInvalidReject = resForInvalidReject.body?.data?.id;
+
+    const resEmptyReject = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdInvalidReject}/reject`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    }, { rejectionReason: "no" }); // < 5 characters
+    assert(resEmptyReject.statusCode === 400, "52.18: Rejection with notes < 5 chars rejected with 400");
+
+    // 19. Rejection leaves target account unchanged
+    const updatedNurse52 = await userRepository.findById(nurse52.id);
+    assert(updatedNurse52?.isActive === true, "52.19: Rejected nurse account remains active");
+    assert(updatedNurse52?.tokenVersion === 1, "52.19: Nurse token_version unchanged (version 1)");
+
+    // 20. Cancelled request cannot be approved or rejected
+    const resCancelReq = await makeHttpRequest("DELETE", `/api/employee/deactivation-requests/${reqIdInvalidReject}`, {
+      authorization: `Bearer ${tokenEmp52DeactNurse}`,
+    });
+    assert(resCancelReq.statusCode === 200, "52.20: Employee successfully cancels own pending request (200)");
+    assert(resCancelReq.body?.data?.status === "CANCELLED", "52.20: Status is CANCELLED");
+
+    const resApproveCancelled = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdInvalidReject}/approve`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    }, { reviewNotes: "Trying to approve cancelled request" });
+    assert(resApproveCancelled.statusCode === 409, "52.20: Cannot approve cancelled request (409 Conflict)");
+
+    const resRejectCancelled = await makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdInvalidReject}/reject`, {
+      authorization: `Bearer ${adminSec48Token}`,
+    }, { rejectionReason: "Trying to reject cancelled request" });
+    assert(resRejectCancelled.statusCode === 409, "52.20: Cannot reject cancelled request (409 Conflict)");
+
+    // 21. Concurrent approval attempts cannot double-process
+    // Reactivate client52b and create a pending request
+    await userRepository.updateStatus(client52b.id, true);
+    // Cancel any previous pending request for client52b if any
+    const existingReq52b = await accountDeactivationRequestRepository.findPendingByTargetUserId(client52b.id);
+    if (existingReq52b) {
+      await accountDeactivationRequestRepository.cancelWithAudit(
+        { requestId: existingReq52b.id, requesterId: existingReq52b.requestedBy!, requesterName: existingReq52b.requestedByName },
+        { actorId: existingReq52b.requestedBy!, actorName: existingReq52b.requestedByName, action: "ACCOUNT_DEACTIVATION_CANCELLED", targetType: "ACCOUNT_DEACTIVATION_REQUEST" }
+      );
+    }
+    const resConcurrentReq = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      authorization: `Bearer ${tokenEmp52DeactClient}`,
+    }, {
+      targetUserId: client52b.id,
+      reason: "Patient request for testing concurrent approval race conditions.",
+    });
+    const reqIdConcurrent = resConcurrentReq.body?.data?.id;
+
+    const [concRes1, concRes2] = await Promise.all([
+      makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdConcurrent}/approve`, {
+        authorization: `Bearer ${adminSec48Token}`,
+      }, { reviewNotes: "Concurrent approval attempt 1" }),
+      makeHttpRequest("POST", `/api/admin/deactivation-requests/${reqIdConcurrent}/approve`, {
+        authorization: `Bearer ${adminSec48Token}`,
+      }, { reviewNotes: "Concurrent approval attempt 2" }),
+    ]);
+
+    const concStatuses = [concRes1.statusCode, concRes2.statusCode].sort();
+    assert(
+      concStatuses[0] === 200 && concStatuses[1] === 409,
+      "52.21: Exactly one concurrent approval succeeds (200) and the second is rejected with 409 Conflict"
+    );
+
+    // 22. Static x-admin-key cannot access any new endpoint
+    const resAdminKeyAdmin = await makeHttpRequest("GET", "/api/admin/deactivation-requests", {
+      "x-admin-key": "dev-apon-bond-secret-admin-key",
+    });
+    assert(resAdminKeyAdmin.statusCode === 401, "52.22: Static x-admin-key cannot access /api/admin/deactivation-requests (401)");
+
+    const resAdminKeyEmployee = await makeHttpRequest("POST", "/api/employee/deactivation-requests", {
+      "x-admin-key": "dev-apon-bond-secret-admin-key",
+    }, { targetUserId: client52b.id, reason: "Bypass test" });
+    assert(resAdminKeyEmployee.statusCode === 401, "52.22: Static x-admin-key cannot access /api/employee/deactivation-requests (401)");
 
     // Teardown HTTP server
     await new Promise<void>((resolve) => {

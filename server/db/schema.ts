@@ -29,7 +29,7 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'users' AND column_name = 'email'
         ) THEN
           ALTER TABLE users ADD COLUMN email VARCHAR(255) UNIQUE;
@@ -42,7 +42,7 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'users' AND column_name = 'is_active'
         ) THEN
           ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE;
@@ -59,7 +59,7 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'users' AND column_name = 'unique_id'
         ) THEN
           ALTER TABLE users ADD COLUMN unique_id VARCHAR(32) UNIQUE;
@@ -120,7 +120,7 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'user_id'
         ) THEN
           ALTER TABLE bookings ADD COLUMN user_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
@@ -134,9 +134,9 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF EXISTS (
-          SELECT 1 FROM information_schema.columns 
-          WHERE table_name = 'bookings' 
-            AND column_name = 'preferred_date' 
+          SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'bookings'
+            AND column_name = 'preferred_date'
             AND data_type LIKE '%character%'
         ) THEN
           ALTER TABLE bookings ALTER COLUMN preferred_date TYPE DATE USING preferred_date::DATE;
@@ -173,49 +173,49 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'assigned_nurse_id'
         ) THEN
           ALTER TABLE bookings ADD COLUMN assigned_nurse_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'assigned_nurse_name'
         ) THEN
           ALTER TABLE bookings ADD COLUMN assigned_nurse_name VARCHAR(120);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'assigned_employee_id'
         ) THEN
           ALTER TABLE bookings ADD COLUMN assigned_employee_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'assigned_employee_name'
         ) THEN
           ALTER TABLE bookings ADD COLUMN assigned_employee_name VARCHAR(120);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'care_notes'
         ) THEN
           ALTER TABLE bookings ADD COLUMN care_notes TEXT;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'updated_by'
         ) THEN
           ALTER TABLE bookings ADD COLUMN updated_by VARCHAR(120);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_name = 'bookings' AND column_name = 'updated_at'
         ) THEN
           ALTER TABLE bookings ADD COLUMN updated_at TIMESTAMPTZ DEFAULT NOW();
@@ -265,7 +265,7 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF EXISTS (
-          SELECT 1 FROM information_schema.tables 
+          SELECT 1 FROM information_schema.tables
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles'
         ) THEN
           ALTER TABLE nurse_profiles ALTER COLUMN status SET DEFAULT 'NOT_SUBMITTED';
@@ -278,140 +278,140 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'father_name'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN father_name VARCHAR(120);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'mother_name'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN mother_name VARCHAR(120);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'date_of_birth'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN date_of_birth DATE;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'blood_group'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN blood_group VARCHAR(10);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'nationality'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN nationality VARCHAR(60) DEFAULT 'Bangladeshi';
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'secondary_phone'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN secondary_phone VARCHAR(20);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'present_address'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN present_address JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'permanent_address'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN permanent_address JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'is_permanent_same_as_present'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN is_permanent_same_as_present BOOLEAN DEFAULT FALSE;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'emergency_contact'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN emergency_contact JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'bnmc_registration_number'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN bnmc_registration_number VARCHAR(80);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'bnmc_registration_category'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN bnmc_registration_category VARCHAR(100);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'license_expiry_date'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN license_expiry_date DATE;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'clinical_skills'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN clinical_skills JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'specialized_trainings'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN specialized_trainings JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'references_info'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN references_info JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'social_links'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN social_links JSONB;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'declaration_confirmed'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN declaration_confirmed BOOLEAN DEFAULT FALSE;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'declaration_date'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN declaration_date TIMESTAMPTZ;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'nurse_profiles' AND column_name = 'submission_step'
         ) THEN
           ALTER TABLE nurse_profiles ADD COLUMN submission_step INTEGER DEFAULT 1;
@@ -511,7 +511,7 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'bookings' AND column_name = 'care_recipient_id'
         ) THEN
           ALTER TABLE bookings ADD COLUMN care_recipient_id VARCHAR(64) REFERENCES care_recipients(id) ON DELETE RESTRICT;
@@ -525,28 +525,28 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'address'
         ) THEN
           ALTER TABLE users ADD COLUMN address TEXT;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'emergency_contact_name'
         ) THEN
           ALTER TABLE users ADD COLUMN emergency_contact_name VARCHAR(100);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'emergency_contact_phone'
         ) THEN
           ALTER TABLE users ADD COLUMN emergency_contact_phone VARCHAR(20);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'profile_picture_url'
         ) THEN
           ALTER TABLE users ADD COLUMN profile_picture_url TEXT;
@@ -598,21 +598,21 @@ export async function initializeDatabase(): Promise<boolean> {
       DO $$
       BEGIN
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'bookings' AND column_name = 'service_id'
         ) THEN
           ALTER TABLE bookings ADD COLUMN service_id VARCHAR(64) REFERENCES services(id) ON DELETE SET NULL;
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'bookings' AND column_name = 'service_price'
         ) THEN
           ALTER TABLE bookings ADD COLUMN service_price NUMERIC(10,2);
         END IF;
 
         IF NOT EXISTS (
-          SELECT 1 FROM information_schema.columns 
+          SELECT 1 FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'bookings' AND column_name = 'pricing_unit'
         ) THEN
           ALTER TABLE bookings ADD COLUMN pricing_unit VARCHAR(50);
@@ -668,6 +668,95 @@ export async function initializeDatabase(): Promise<boolean> {
          '["Recovery plan assistance", "Personal care support", "Mobility assistance", "Wellbeing monitoring"]'::jsonb,
          '/images/elderly-care.jpg', TRUE)
       ON CONFLICT (id) DO NOTHING;
+    `);
+
+    // 13. Account Deactivation Requests & Token Version Extension (Module 3: Profile & Directory Management)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS account_deactivation_requests (
+        id VARCHAR(64) PRIMARY KEY,
+        target_user_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        target_role VARCHAR(20) NOT NULL,
+        target_name VARCHAR(100) NOT NULL,
+        target_phone VARCHAR(20) NOT NULL,
+        target_unique_id VARCHAR(32),
+        requested_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        requested_by_name VARCHAR(120) NOT NULL,
+        requested_by_phone VARCHAR(20) NOT NULL,
+        reason TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+        reviewed_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_by_name VARCHAR(120),
+        review_notes TEXT,
+        reviewed_at TIMESTAMPTZ,
+        cancelled_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+        cancelled_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT chk_deact_req_target_role CHECK (target_role IN ('PATIENT', 'NURSE')),
+        CONSTRAINT chk_deact_req_status CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
+        CONSTRAINT chk_deact_req_reason_min_length CHECK (LENGTH(TRIM(reason)) >= 10),
+        CONSTRAINT chk_deact_req_rejection_notes CHECK (
+          (status = 'REJECTED' AND review_notes IS NOT NULL AND LENGTH(TRIM(review_notes)) >= 5) OR
+          (status != 'REJECTED')
+        ),
+        CONSTRAINT chk_deact_req_review_metadata CHECK (
+          (status = 'PENDING' AND reviewed_by IS NULL AND reviewed_at IS NULL AND reviewed_by_name IS NULL AND review_notes IS NULL AND cancelled_by IS NULL AND cancelled_at IS NULL) OR
+          (status = 'APPROVED' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND cancelled_by IS NULL AND cancelled_at IS NULL) OR
+          (status = 'REJECTED' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND review_notes IS NOT NULL AND LENGTH(TRIM(review_notes)) >= 5 AND cancelled_by IS NULL AND cancelled_at IS NULL) OR
+          (status = 'CANCELLED' AND cancelled_by IS NOT NULL AND cancelled_at IS NOT NULL AND reviewed_by IS NULL AND reviewed_at IS NULL AND reviewed_by_name IS NULL AND review_notes IS NULL)
+        )
+      );
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'account_deactivation_requests'
+            AND column_name = 'cancelled_by'
+        ) THEN
+          ALTER TABLE account_deactivation_requests
+            ADD COLUMN cancelled_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'account_deactivation_requests'
+            AND column_name = 'cancelled_at'
+        ) THEN
+          ALTER TABLE account_deactivation_requests
+            ADD COLUMN cancelled_at TIMESTAMPTZ;
+        END IF;
+      END $$;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_pending_deactivation_target
+      ON account_deactivation_requests(target_user_id)
+      WHERE status = 'PENDING';
+
+      CREATE INDEX IF NOT EXISTS idx_deact_requests_status_created
+      ON account_deactivation_requests(status, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_deact_requests_target_user
+      ON account_deactivation_requests(target_user_id);
+
+      CREATE INDEX IF NOT EXISTS idx_deact_requests_requested_by
+      ON account_deactivation_requests(requested_by, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_deact_requests_cancelled_by
+      ON account_deactivation_requests(cancelled_by);
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'users'
+            AND column_name = 'token_version'
+        ) THEN
+          ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;
+        END IF;
+      END $$;
     `);
 
     console.log("PostgreSQL schema verified & initialized successfully.");

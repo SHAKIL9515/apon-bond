@@ -3,6 +3,7 @@ import { activityLogRepository, permissionRepository, userRepository } from "../
 import {
   ALL_PERMISSIONS,
   isValidPermission,
+  type ActivityLog,
   type Permission,
   type User,
 } from "../repositories/types.js";
@@ -165,7 +166,11 @@ export class EmployeeService {
     return permissionRepository.setUserPermissions(employeeId, sanitized, adminId);
   }
 
-  async updateEmployeeStatus(employeeId: string, isActive: boolean): Promise<SafeEmployee> {
+  async updateEmployeeStatus(
+    employeeId: string,
+    isActive: boolean,
+    actor?: { actorId?: string; actorName?: string },
+  ): Promise<SafeEmployee> {
     const user = await userRepository.findById(employeeId);
     if (!user) {
       const error: any = new Error("Employee not found.");
@@ -179,19 +184,26 @@ export class EmployeeService {
       throw error;
     }
 
-    const updated = await userRepository.updateStatus(employeeId, isActive);
+    const previousStatus = user.isActive;
+
+    const auditData: Omit<ActivityLog, "id" | "createdAt"> = {
+      actorId: actor?.actorId,
+      actorName: actor?.actorName || "Admin",
+      action: isActive ? "EMPLOYEE_ACTIVATED" : "EMPLOYEE_DEACTIVATED",
+      targetType: "USER",
+      targetId: employeeId,
+      details: {
+        previousStatus,
+        newStatus: isActive,
+      },
+    };
+
+    const updated = await userRepository.updateStatusWithAudit(employeeId, isActive, auditData);
     if (!updated) {
       const error: any = new Error("Failed to update employee status.");
       error.status = 500;
       throw error;
     }
-
-    await activityLogRepository.create({
-      actorName: "Admin",
-      action: isActive ? "EMPLOYEE_ACTIVATED" : "EMPLOYEE_DEACTIVATED",
-      targetType: "USER",
-      targetId: employeeId,
-    }).catch(() => {});
 
     const permissions = await permissionRepository.getUserPermissions(employeeId);
     const { passwordHash: _, ...safeEmp } = updated;

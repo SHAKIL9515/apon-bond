@@ -2,15 +2,21 @@ import { initialCategories, type CategoryData } from "../data/categories.data.js
 import { initialServices, type ServiceData } from "../data/services.data.js";
 import {
   APPROVED_CARE_RELATIONSHIPS,
-  type ActivityLog,
-  type Booking,
-  type CareRecipient,
+  type AccountDeactivationRequest,
+  ActivityLog,
+  ApproveDeactivationInput,
+  Booking,
+  CancelDeactivationInput,
+  CareRecipient,
   ContactMessage,
   CreateBookingWithServiceLockDTO,
   CreateCareRecipientDTO,
   CreateCategoryDTO,
   CreateNurseProfileDTO,
   CreateServiceDTO,
+  DeactivationRequestFilter,
+  DeactivationRequestStatus,
+  IAccountDeactivationRequestRepository,
   IActivityLogRepository,
   IBookingRepository,
   ICareRecipientRepository,
@@ -27,6 +33,8 @@ import {
   NurseProfile,
   Permission,
   PublicNurseCard,
+  RejectDeactivationInput,
+  ResolvedDeactivationRequestData,
   Role,
   Service,
   ServiceCategory,
@@ -895,7 +903,11 @@ export class InMemoryUserRepository implements IUserRepository {
   }
 
   async create(
-    data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId"> & { isActive?: boolean; uniqueId?: string },
+    data: Omit<User, "id" | "createdAt" | "isActive" | "uniqueId" | "tokenVersion"> & {
+      isActive?: boolean;
+      uniqueId?: string;
+      tokenVersion?: number;
+    },
   ): Promise<User> {
     const role: Role = data.role || "PATIENT";
     const uniqueId = data.uniqueId || this.generateUniqueId(role);
@@ -906,6 +918,7 @@ export class InMemoryUserRepository implements IUserRepository {
       ...data,
       role,
       isActive: data.isActive !== false,
+      tokenVersion: typeof data.tokenVersion === "number" ? data.tokenVersion : 1,
       phone: normalizeBDPhone(data.phone),
       email: data.email ? data.email.toLowerCase().trim() : undefined,
     };
@@ -951,11 +964,62 @@ export class InMemoryUserRepository implements IUserRepository {
   async updateStatus(id: string, isActive: boolean): Promise<User | null> {
     const user = this.users.find((u) => u.id === id);
     if (!user) return null;
-    user.isActive = isActive;
+    const currentActive = user.isActive !== false;
+    const newActive = isActive !== false;
+    if (currentActive && !newActive) {
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    }
+    user.isActive = newActive;
     return user;
   }
 
+  async updateStatusWithAudit(
+    id: string,
+    isActive: boolean,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<User | null> {
+    const existingIdx = this.users.findIndex((u) => u.id === id);
+    if (existingIdx === -1) return null;
+
+    const backup = { ...this.users[existingIdx] };
+    const currentActive = this.users[existingIdx].isActive !== false;
+    const newActive = isActive !== false;
+
+    if (currentActive && !newActive) {
+      this.users[existingIdx].tokenVersion = (this.users[existingIdx].tokenVersion ?? 1) + 1;
+    }
+    this.users[existingIdx].isActive = newActive;
+
+    try {
+      await inMemoryActivityLogRepository.create({
+        ...audit,
+        targetId: id,
+        details: audit.details
+          ? { ...audit.details, tokenVersion: this.users[existingIdx].tokenVersion }
+          : { tokenVersion: this.users[existingIdx].tokenVersion },
+      });
+      return this.users[existingIdx];
+    } catch (err) {
+      this.users[existingIdx] = backup;
+      throw err;
+    }
+  }
+
   async listByRole(role: Role): Promise<User[]> {
+    if (role === "NURSE") {
+      const nurseProfiles = (inMemoryNurseProfileRepository as any)?.profiles || [];
+      const profileMap = new Map<string, any>(nurseProfiles.map((p: any) => [p.userId, p]));
+      return this.users
+        .filter((u) => u.role === "NURSE")
+        .map((u) => {
+          const profile = profileMap.get(u.id);
+          return {
+            ...u,
+            profilePictureUrl: u.profilePictureUrl || profile?.photoUrl || null,
+          };
+        })
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    }
     return this.users
       .filter((u) => u.role === role)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -1468,6 +1532,357 @@ export class InMemoryCareRecipientRepository implements ICareRecipientRepository
   }
 }
 
+/**
+ * ============================================================================
+ * Module 3: Account Deactivation Request In-Memory Repository
+ * Provides full parity with PostgreSQL implementation for testing & offline mode.
+ * ============================================================================
+ */
+
+export class InMemoryAccountDeactivationRequestRepository
+  implements IAccountDeactivationRequestRepository
+{
+  private requests: AccountDeactivationRequest[] = [];
+
+  clear(): void {
+    this.requests = [];
+  }
+
+  async findById(id: string): Promise<AccountDeactivationRequest | null> {
+    const req = this.requests.find((r) => r.id === id);
+    return req ? { ...req } : null;
+  }
+
+  async findPendingByTargetUserId(
+    targetUserId: string,
+  ): Promise<AccountDeactivationRequest | null> {
+    const req = this.requests.find(
+      (r) => r.targetUserId === targetUserId && r.status === "PENDING",
+    );
+    return req ? { ...req } : null;
+  }
+
+  async list(
+    filter?: DeactivationRequestFilter,
+  ): Promise<AccountDeactivationRequest[]> {
+    let result = [...this.requests];
+
+    if (filter?.status) {
+      result = result.filter((r) => r.status === filter.status);
+    }
+    if (filter?.targetUserId) {
+      result = result.filter((r) => r.targetUserId === filter.targetUserId);
+    }
+    if (filter?.requestedBy) {
+      result = result.filter((r) => r.requestedBy === filter.requestedBy);
+    }
+
+    result.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const offset = filter?.offset || 0;
+    if (filter?.limit) {
+      return result.slice(offset, offset + filter.limit).map((r) => ({ ...r }));
+    }
+    return result.slice(offset).map((r) => ({ ...r }));
+  }
+
+  async count(filter?: DeactivationRequestFilter): Promise<number> {
+    const items = await this.list({
+      status: filter?.status,
+      targetUserId: filter?.targetUserId,
+      requestedBy: filter?.requestedBy,
+    });
+    return items.length;
+  }
+
+  async createWithAudit(
+    data: ResolvedDeactivationRequestData,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest> {
+    // Validate authoritative target user
+    const targetUser = await userRepository.findById(data.targetUserId);
+    if (!targetUser) {
+      throw new Error(`Target user ${data.targetUserId} not found.`);
+    }
+    if (targetUser.role !== "PATIENT" && targetUser.role !== "NURSE") {
+      throw new Error(
+        `Cannot request deactivation for user role '${targetUser.role}'. Only PATIENT and NURSE accounts are eligible.`,
+      );
+    }
+    if (!targetUser.isActive) {
+      throw new Error(`User account is already deactivated.`);
+    }
+
+    // Validate authoritative requester user
+    const requester = await userRepository.findById(data.requestedBy);
+    if (!requester) {
+      throw new Error(`Requester user ${data.requestedBy} not found.`);
+    }
+    if (!requester.isActive) {
+      throw new Error(`Requester account is deactivated.`);
+    }
+
+    // Validate reason length
+    const cleanReason = (data.reason || "").trim();
+    if (cleanReason.length < 10) {
+      throw new Error(
+        "Deactivation request reason must be at least 10 characters.",
+      );
+    }
+
+    // Prevent multiple pending requests for the same target user
+    const existingPending = this.requests.find(
+      (r) => r.targetUserId === data.targetUserId && r.status === "PENDING",
+    );
+    if (existingPending) {
+      throw new Error(
+        `A pending deactivation request already exists for target user ${data.targetUserId}.`,
+      );
+    }
+
+    const now = new Date();
+    const newRequest: AccountDeactivationRequest = {
+      id: `deact_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      targetUserId: targetUser.id,
+      targetRole: targetUser.role as "PATIENT" | "NURSE",
+      targetName: targetUser.fullName,
+      targetPhone: targetUser.phone,
+      targetUniqueId: targetUser.uniqueId || null,
+      requestedBy: requester.id,
+      requestedByName: requester.fullName,
+      requestedByPhone: requester.phone,
+      reason: cleanReason,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.requests.push(newRequest);
+
+    // Atomic audit log insertion
+    try {
+      await activityLogRepository.create({
+        actorId: requester.id,
+        actorName: audit.actorName || requester.fullName,
+        action: audit.action || "ACCOUNT_DEACTIVATION_REQUESTED",
+        targetType: audit.targetType || "ACCOUNT_DEACTIVATION_REQUEST",
+        targetId: newRequest.id,
+        details: audit.details || {
+          targetUserId: targetUser.id,
+          targetRole: targetUser.role,
+          targetUniqueId: targetUser.uniqueId,
+          reason: cleanReason,
+        },
+      });
+      return { ...newRequest };
+    } catch (err) {
+      // Roll back request addition
+      const idx = this.requests.findIndex((r) => r.id === newRequest.id);
+      if (idx !== -1) {
+        this.requests.splice(idx, 1);
+      }
+      throw err;
+    }
+  }
+
+  async cancelWithAudit(
+    input: CancelDeactivationInput,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest> {
+    const request = this.requests.find((r) => r.id === input.requestId);
+    if (!request) {
+      throw new Error(`Deactivation request ${input.requestId} not found.`);
+    }
+
+    if (request.requestedBy !== input.requesterId) {
+      throw new Error(
+        "Forbidden: You can only cancel deactivation requests that you submitted.",
+      );
+    }
+
+    if (request.status !== "PENDING") {
+      throw new Error(
+        `Cannot cancel request: current status is '${request.status}' (expected 'PENDING').`,
+      );
+    }
+
+    // Save snapshot for rollback
+    const prevStatus = request.status;
+    const prevCancelledBy = request.cancelledBy;
+    const prevCancelledAt = request.cancelledAt;
+    const prevUpdatedAt = request.updatedAt;
+
+    const now = new Date();
+    request.status = "CANCELLED";
+    request.cancelledBy = input.requesterId;
+    request.cancelledAt = now;
+    request.updatedAt = now;
+
+    try {
+      await activityLogRepository.create({
+        actorId: input.requesterId,
+        actorName: audit.actorName || input.requesterName,
+        action: audit.action || "ACCOUNT_DEACTIVATION_CANCELLED",
+        targetType: audit.targetType || "ACCOUNT_DEACTIVATION_REQUEST",
+        targetId: request.id,
+        details: audit.details || {
+          targetUserId: request.targetUserId,
+          status: "CANCELLED",
+        },
+      });
+      return { ...request };
+    } catch (err) {
+      // Rollback
+      request.status = prevStatus;
+      request.cancelledBy = prevCancelledBy;
+      request.cancelledAt = prevCancelledAt;
+      request.updatedAt = prevUpdatedAt;
+      throw err;
+    }
+  }
+
+  async approveTransaction(
+    input: ApproveDeactivationInput,
+    auditLogs: Array<Omit<ActivityLog, "id" | "createdAt">>,
+  ): Promise<{ request: AccountDeactivationRequest; targetUser: User }> {
+    const request = this.requests.find((r) => r.id === input.requestId);
+    if (!request) {
+      throw new Error(`Deactivation request ${input.requestId} not found.`);
+    }
+
+    if (request.status !== "PENDING") {
+      throw new Error(
+        `Cannot approve request: current status is '${request.status}' (expected 'PENDING').`,
+      );
+    }
+
+    if (request.targetUserId === input.adminId) {
+      throw new Error("Admin cannot deactivate their own account.");
+    }
+
+    const targetUser = await userRepository.findById(request.targetUserId!);
+    if (!targetUser) {
+      throw new Error(`Target user ${request.targetUserId} not found.`);
+    }
+
+    // Save previous state for atomic rollback
+    const prevUserActive = targetUser.isActive;
+    const prevUserTokenVersion = targetUser.tokenVersion ?? 1;
+    const prevReqStatus = request.status;
+    const prevReviewedBy = request.reviewedBy;
+    const prevReviewedByName = request.reviewedByName;
+    const prevReviewNotes = request.reviewNotes;
+    const prevReviewedAt = request.reviewedAt;
+    const prevUpdatedAt = request.updatedAt;
+
+    const now = new Date();
+    // Update user state
+    targetUser.isActive = false;
+    targetUser.tokenVersion = prevUserTokenVersion + 1;
+
+    // Update request state
+    request.status = "APPROVED";
+    request.reviewedBy = input.adminId;
+    request.reviewedByName = input.adminName;
+    request.reviewNotes = input.reviewNotes ? input.reviewNotes.trim() : null;
+    request.reviewedAt = now;
+    request.updatedAt = now;
+
+    try {
+      for (const log of auditLogs) {
+        await activityLogRepository.create({
+          actorId: input.adminId,
+          actorName: log.actorName || input.adminName,
+          action: log.action,
+          targetType: log.targetType,
+          targetId:
+            log.targetId ||
+            (log.targetType === "USER" ? targetUser.id : request.id),
+          details: log.details || undefined,
+        });
+      }
+      return {
+        request: { ...request },
+        targetUser: { ...targetUser },
+      };
+    } catch (err) {
+      // Rollback both user and request
+      targetUser.isActive = prevUserActive;
+      targetUser.tokenVersion = prevUserTokenVersion;
+      request.status = prevReqStatus;
+      request.reviewedBy = prevReviewedBy;
+      request.reviewedByName = prevReviewedByName;
+      request.reviewNotes = prevReviewNotes;
+      request.reviewedAt = prevReviewedAt;
+      request.updatedAt = prevUpdatedAt;
+      throw err;
+    }
+  }
+
+  async rejectTransaction(
+    input: RejectDeactivationInput,
+    audit: Omit<ActivityLog, "id" | "createdAt">,
+  ): Promise<AccountDeactivationRequest> {
+    const request = this.requests.find((r) => r.id === input.requestId);
+    if (!request) {
+      throw new Error(`Deactivation request ${input.requestId} not found.`);
+    }
+
+    if (request.status !== "PENDING") {
+      throw new Error(
+        `Cannot reject request: current status is '${request.status}' (expected 'PENDING').`,
+      );
+    }
+
+    const cleanNotes = (input.rejectionReason || "").trim();
+    if (cleanNotes.length < 5) {
+      throw new Error(
+        "Rejection notes are mandatory and must be at least 5 characters.",
+      );
+    }
+
+    // Save previous state for rollback
+    const prevReqStatus = request.status;
+    const prevReviewedBy = request.reviewedBy;
+    const prevReviewedByName = request.reviewedByName;
+    const prevReviewNotes = request.reviewNotes;
+    const prevReviewedAt = request.reviewedAt;
+    const prevUpdatedAt = request.updatedAt;
+
+    const now = new Date();
+    request.status = "REJECTED";
+    request.reviewedBy = input.adminId;
+    request.reviewedByName = input.adminName;
+    request.reviewNotes = cleanNotes;
+    request.reviewedAt = now;
+    request.updatedAt = now;
+
+    try {
+      await activityLogRepository.create({
+        actorId: input.adminId,
+        actorName: audit.actorName || input.adminName,
+        action: audit.action || "ACCOUNT_DEACTIVATION_REJECTED",
+        targetType: audit.targetType || "ACCOUNT_DEACTIVATION_REQUEST",
+        targetId: request.id,
+        details: audit.details || {
+          targetUserId: request.targetUserId,
+          rejectionReason: cleanNotes,
+        },
+      });
+      return { ...request };
+    } catch (err) {
+      // Rollback
+      request.status = prevReqStatus;
+      request.reviewedBy = prevReviewedBy;
+      request.reviewedByName = prevReviewedByName;
+      request.reviewNotes = prevReviewNotes;
+      request.reviewedAt = prevReviewedAt;
+      request.updatedAt = prevUpdatedAt;
+      throw err;
+    }
+  }
+}
+
 // Singletons for the in-memory runtime
 export const serviceRepository = new InMemoryServiceRepository();
 export const bookingRepository = new InMemoryBookingRepository();
@@ -1477,6 +1892,8 @@ export const contactRepository = new InMemoryContactRepository();
 export const activityLogRepository = new InMemoryActivityLogRepository();
 export const nurseProfileRepository = new InMemoryNurseProfileRepository();
 export const careRecipientRepository = new InMemoryCareRecipientRepository();
+export const accountDeactivationRequestRepository =
+  new InMemoryAccountDeactivationRequestRepository();
 
 export const inMemoryServiceRepository = serviceRepository;
 export const inMemoryBookingRepository = bookingRepository;
@@ -1486,3 +1903,5 @@ export const inMemoryContactRepository = contactRepository;
 export const inMemoryActivityLogRepository = activityLogRepository;
 export const inMemoryNurseProfileRepository = nurseProfileRepository;
 export const inMemoryCareRecipientRepository = careRecipientRepository;
+export const inMemoryAccountDeactivationRequestRepository =
+  accountDeactivationRequestRepository;

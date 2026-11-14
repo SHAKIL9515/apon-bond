@@ -10,8 +10,10 @@ export type Permission =
   | "messages:write"
   | "patients:read"
   | "patients:write"
+  | "patients:request_deactivate"
   | "nurses:read"
-  | "nurses:write";
+  | "nurses:write"
+  | "nurses:request_deactivate";
 
 export interface AdminEmployee {
   id: string;
@@ -23,6 +25,7 @@ export interface AdminEmployee {
   isActive: boolean;
   permissions: Permission[];
   createdAt: string;
+  profilePictureUrl?: string | null;
 }
 
 export interface OperationalSummary {
@@ -67,6 +70,8 @@ export interface SimpleUser {
   email?: string;
   role: string;
   createdAt: string;
+  profilePictureUrl?: string | null;
+  isActive?: boolean;
 }
 
 export async function getAdminStats(): Promise<AdminStats> {
@@ -225,4 +230,112 @@ export async function getAdminMessages(): Promise<ContactMessageItem[]> {
 export async function getPermissionCatalogue(): Promise<Permission[]> {
   const res = await api.get<Permission[]>("/api/admin/employees/catalogue");
   return res.data || [];
+}
+
+export type { AccountDeactivationRequest, DeactivationRequestStatus } from "./employeeApi";
+
+export interface AdminDeactivationRequestsFilter {
+  status?: import("./employeeApi").DeactivationRequestStatus | string;
+  targetUserId?: string;
+  requestedBy?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AdminDeactivationRequestsResponse {
+  requests: import("./employeeApi").AccountDeactivationRequest[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export interface ApproveDeactivationResponse {
+  request: import("./employeeApi").AccountDeactivationRequest;
+  targetUser: {
+    id: string;
+    fullName: string;
+    role: string;
+    isActive: boolean;
+    tokenVersion: number;
+    phone: string;
+    email?: string;
+    uniqueId?: string;
+    profilePictureUrl?: string | null;
+  };
+}
+
+/**
+ * Fetch all account deactivation requests for admin review with optional status filter and pagination.
+ */
+export async function getAdminDeactivationRequests(
+  filter?: AdminDeactivationRequestsFilter,
+): Promise<AdminDeactivationRequestsResponse> {
+  const params = new URLSearchParams();
+  if (filter?.status && filter.status !== "ALL") params.append("status", filter.status);
+  if (filter?.targetUserId) params.append("targetUserId", filter.targetUserId);
+  if (filter?.requestedBy) params.append("requestedBy", filter.requestedBy);
+  if (filter?.page) params.append("page", String(filter.page));
+  if (filter?.limit) params.append("limit", String(filter.limit));
+
+  const queryStr = params.toString() ? `?${params.toString()}` : "";
+  const res = await api.get<import("./employeeApi").AccountDeactivationRequest[]>(
+    `/api/admin/deactivation-requests${queryStr}`,
+  );
+
+  return {
+    requests: res.data || [],
+    total: (res as any).total ?? (res.data?.length || 0),
+    page: (res as any).page ?? 1,
+    limit: (res as any).limit ?? 20,
+    totalPages: (res as any).totalPages ?? 1,
+  };
+}
+
+/**
+ * Fetch detailed view of a specific deactivation request by ID.
+ */
+export async function getAdminDeactivationRequestById(
+  id: string,
+): Promise<import("./employeeApi").AccountDeactivationRequest> {
+  const res = await api.get<import("./employeeApi").AccountDeactivationRequest>(
+    `/api/admin/deactivation-requests/${encodeURIComponent(id)}`,
+  );
+  if (!res.data) throw new Error(res.message || "Failed to load request details.");
+  return res.data;
+}
+
+/**
+ * Approves a pending deactivation request.
+ * Atomically sets request status = 'APPROVED', target user isActive = false,
+ * increments user token_version, revoking all existing sessions, and writes audit logs.
+ */
+export async function approveAdminDeactivationRequest(
+  id: string,
+  reviewNotes?: string,
+): Promise<ApproveDeactivationResponse> {
+  const payload = reviewNotes && reviewNotes.trim() ? { reviewNotes: reviewNotes.trim() } : {};
+  const res = await api.post<ApproveDeactivationResponse>(
+    `/api/admin/deactivation-requests/${encodeURIComponent(id)}/approve`,
+    payload,
+  );
+  if (!res.data) throw new Error(res.message || "Failed to approve deactivation request.");
+  return res.data;
+}
+
+/**
+ * Rejects a pending deactivation request with required rationale notes (min 5 non-whitespace chars).
+ * Leaves target account active and unaffected, sets request status = 'REJECTED', and writes audit log.
+ */
+export async function rejectAdminDeactivationRequest(
+  id: string,
+  rejectionReason: string,
+): Promise<import("./employeeApi").AccountDeactivationRequest> {
+  const payload = { rejectionReason: rejectionReason.trim() };
+  const res = await api.post<import("./employeeApi").AccountDeactivationRequest>(
+    `/api/admin/deactivation-requests/${encodeURIComponent(id)}/reject`,
+    payload,
+  );
+  if (!res.data) throw new Error(res.message || "Failed to reject deactivation request.");
+  return res.data;
 }
