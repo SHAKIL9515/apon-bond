@@ -89,7 +89,12 @@ export class BookingService {
     }
 
     const rawServiceTitle = data.serviceTitle ? data.serviceTitle.trim() : "";
-    if (!data.serviceId && !rawServiceTitle) {
+    const cleanServiceId =
+      data.serviceId && typeof data.serviceId === "string" && data.serviceId.trim().length > 0
+        ? data.serviceId.trim()
+        : null;
+
+    if (!cleanServiceId && !rawServiceTitle) {
       const err: any = new Error("Service selection is required.");
       err.status = 400;
       throw err;
@@ -113,7 +118,7 @@ export class BookingService {
       patientName,
       patientPhone,
       serviceTitle: rawServiceTitle,
-      serviceId: data.serviceId || null,
+      serviceId: cleanServiceId,
       preferredDate: data.preferredDate,
       area,
     });

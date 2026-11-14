@@ -3,24 +3,35 @@ import { request } from "./api";
 export interface Category {
   id: string;
   name: string;
+  bnName: string;
   bn: string;
-  image: string;
+  description: string | null;
   icon: string;
+  imageUrl: string | null;
+  image: string;
+  displayOrder: number;
+  isActive: boolean;
 }
 
 export interface Service {
   id: string;
-  title: string;
-  bn: string;
+  categoryId: string;
   category: string;
-  image: string;
+  title: string;
+  bnTitle: string;
+  bn: string;
   description: string;
   bnDescription: string;
-  price: string;
+  price: number;
+  pricingUnit: string;
+  bnPricingUnit: string;
   duration: string;
   bnDuration: string;
   tag: string;
   includes: string[];
+  imageUrl: string | null;
+  image: string;
+  isActive: boolean;
 }
 
 export async function fetchCategories(): Promise<Category[]> {

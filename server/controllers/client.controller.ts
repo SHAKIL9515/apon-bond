@@ -8,6 +8,7 @@ import {
   parseMultipartRequest,
   resolveClientAvatarPath,
   saveClientProfilePicture,
+  MAX_MULTIPART_IMAGE_PAYLOAD_BYTES,
 } from "../services/storage.service.js";
 
 export class ClientController {
@@ -80,7 +81,7 @@ export class ClientController {
    * POST /api/client/profile/avatar
    * Uploads and saves a profile picture for the authenticated client.
    * Client identity is strictly derived from req.user.id.
-   * Enforces 2 MB size limit, magic bytes check for JPEG, PNG, WebP.
+   * Enforces 15 MB size limit, magic bytes check for JPEG, PNG, WebP.
    */
   async uploadProfilePicture(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -94,7 +95,7 @@ export class ClientController {
 
       let parsed;
       try {
-        parsed = await parseMultipartRequest(req, 2.5 * 1024 * 1024);
+        parsed = await parseMultipartRequest(req, MAX_MULTIPART_IMAGE_PAYLOAD_BYTES);
       } catch (parseErr: any) {
         res.status(400).json({
           success: false,

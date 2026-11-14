@@ -18,6 +18,7 @@ import {
   type ReferenceInfo,
   type SocialLinks,
 } from "../../services/nurseApi";
+import { MAX_IMAGE_FILE_BYTES, MAX_DOCUMENT_FILE_BYTES } from "../../constants/upload.constants";
 
 interface NursePortalProps {
   currentUser: AuthUser;
@@ -63,7 +64,7 @@ const PREDEFINED_SKILLS = [
 ];
 
 const DOCUMENT_SECTIONS: Array<{ category: NurseDocumentCategory; titleEn: string; titleBn: string; isMultiple?: boolean; imageOnly?: boolean }> = [
-  { category: "PROFILE_PHOTO", titleEn: "Nurse Profile Photo (2 MB max, JPG/PNG only)", titleBn: "প্রোফাইল ছবি (সর্বোচ্চ ২ মেগাবাইট, জেপিজি/পিএনজি)", imageOnly: true },
+  { category: "PROFILE_PHOTO", titleEn: "Nurse Profile Photo (15 MB max, JPG/PNG only)", titleBn: "প্রোফাইল ছবি (সর্বোচ্চ ১৫ মেগাবাইট, জেপিজি/পিএনজি)", imageOnly: true },
   { category: "NID_FRONT", titleEn: "NID Front Side (JPG, PNG or PDF)", titleBn: "জাতীয় পরিচয়পত্র - সম্মুখভাগ (জেপিজি, পিএনজি বা পিডিএফ)" },
   { category: "NID_BACK", titleEn: "NID Back Side (JPG, PNG or PDF)", titleBn: "জাতীয় পরিচয়পত্র - পেছনের অংশ (জেপিজি, পিএনজি বা পিডিএফ)" },
   { category: "NURSING_REGISTRATION", titleEn: "BNMC Nursing Registration Certificate", titleBn: "বিএনএমসি নার্সিং রেজিস্ট্রেশন সনদ" },
@@ -419,8 +420,8 @@ export const NursePortal: React.FC<NursePortalProps> = ({
         setUploadingCategory(null);
         return;
       }
-      if (file.size > 2 * 1024 * 1024) {
-        setUploadError(t("Profile photo cannot exceed 2 MB.", "প্রোফাইল ছবির আকার সর্বোচ্চ ২ মেগাবাইট হতে পারবে।"));
+      if (file.size > MAX_IMAGE_FILE_BYTES) {
+        setUploadError(t("Profile photo cannot exceed 15 MB. Maximum image size is 15 MB.", "প্রোফাইল ছবির আকার সর্বোচ্চ ১৫ মেগাবাইট হতে পারবে।"));
         setUploadingCategory(null);
         return;
       }
@@ -430,8 +431,8 @@ export const NursePortal: React.FC<NursePortalProps> = ({
         setUploadingCategory(null);
         return;
       }
-      if (file.size > 5 * 1024 * 1024) {
-        setUploadError(t("Document cannot exceed 5 MB.", "নথির আকার সর্বোচ্চ ৫ মেগাবাইট হতে পারবে।"));
+      if (file.size > MAX_DOCUMENT_FILE_BYTES) {
+        setUploadError(t("Document cannot exceed 5 MB. Maximum document size is 5 MB.", "নথির আকার সর্বোচ্চ ৫ মেগাবাইট হতে পারবে।"));
         setUploadingCategory(null);
         return;
       }
@@ -516,7 +517,7 @@ export const NursePortal: React.FC<NursePortalProps> = ({
     if (step === 1) {
       const hasPhoto = !!photoUrl && (photoUrl.startsWith("/api/nurse/documents/") || photoUrl.startsWith("data:image/") || uploadedDocuments.some((d) => d.documentCategory === "PROFILE_PHOTO"));
       if (!hasPhoto) {
-        setErr("photoUrl", t("Profile photo is mandatory. Please upload a clear photo (JPG/PNG, max 2 MB).", "প্রোফাইল ছবি আপলোড করা বাধ্যতামূলক (জেপিজি/পিএনজি, সর্বোচ্চ ২ মেগাবাইট)।"), "field-photo");
+        setErr("photoUrl", t("Profile photo is mandatory. Please upload a clear photo (JPG/PNG, max 15 MB).", "প্রোফাইল ছবি আপলোড করা বাধ্যতামূলক (জেপিজি/পিএনজি, সর্বোচ্চ ১৫ মেগাবাইট)।"), "field-photo");
       }
       if (!firstName.trim() || firstName.trim().length < 2) {
         setErr("firstName", t("First name is required (minimum 2 characters).", "প্রথম নাম আবশ্যক (কমপক্ষে ২ অক্ষর)।"), "field-firstName");
@@ -626,7 +627,7 @@ export const NursePortal: React.FC<NursePortalProps> = ({
       const hasEduCert = uploadedDocuments.some((d) => d.documentCategory === "EDUCATIONAL_CERTIFICATE");
       const hasRegCert = uploadedDocuments.some((d) => d.documentCategory === "NURSING_REGISTRATION");
 
-      if (!hasPhoto) setErr("doc_PROFILE_PHOTO", t("Profile Photo is mandatory (JPG/PNG, max 2 MB).", "প্রোফাইল ছবি বাধ্যতামূলক (সর্বোচ্চ ২ মেগাবাইট)।"), "doc-sec-PROFILE_PHOTO");
+      if (!hasPhoto) setErr("doc_PROFILE_PHOTO", t("Profile Photo is mandatory (JPG/PNG, max 15 MB).", "প্রোফাইল ছবি বাধ্যতামূলক (সর্বোচ্চ ১৫ মেগাবাইট)।"), "doc-sec-PROFILE_PHOTO");
       if (!hasNidFront) setErr("doc_NID_FRONT", t("NID Front Side is mandatory (JPG/PNG/PDF, max 5 MB).", "জাতীয় পরিচয়পত্র সম্মুখভাগ বাধ্যতামূলক।"), "doc-sec-NID_FRONT");
       if (!hasNidBack) setErr("doc_NID_BACK", t("NID Back Side is mandatory (JPG/PNG/PDF, max 5 MB).", "জাতীয় পরিচয়পত্র পেছনের অংশ বাধ্যতামূলক।"), "doc-sec-NID_BACK");
       if (!hasEduCert) setErr("doc_EDUCATIONAL_CERTIFICATE", t("At least one Educational Certificate is mandatory.", "শিক্ষাগত সনদের কপি বাধ্যতামূলক।"), "doc-sec-EDUCATIONAL_CERTIFICATE");
@@ -1277,7 +1278,7 @@ export const NursePortal: React.FC<NursePortalProps> = ({
                       <label style={{ display: "block", fontSize: "13px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}>
                         {t("Nurse Profile Photo", "নার্স প্রোফাইল ছবি")} <span style={{ color: "#ef4444", fontWeight: 800 }}>*</span>
                         <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 400, marginLeft: "6px" }}>
-                          ({t("Max 2 MB, JPG/PNG only", "সর্বোচ্চ ২ মেগাবাইট, জেপিজি/পিএনজি")})
+                          ({t("Max 15 MB, JPG/PNG only", "সর্বোচ্চ ১৫ মেগাবাইট, জেপিজি/পিএনজি")})
                         </span>
                       </label>
                       <p style={{ margin: "0 0 10px", fontSize: "12px", color: "#64748b" }}>
@@ -2747,8 +2748,8 @@ export const NursePortal: React.FC<NursePortalProps> = ({
                     </h3>
                     <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
                       {t(
-                        "Upload high-resolution scans or photos of your credentials (JPG, JPEG, PNG, or PDF). Profile photos must be JPG/PNG up to 2 MB. All documents are stored in private, authenticated storage.",
-                        "আপনার সনদের পরিষ্কার স্ক্যান বা ছবি আপলোড করুন (জেপিজি, পিএনজি বা পিডিএফ)। প্রোফাইল ছবি সর্বোচ্চ ২ মেগাবাইট এবং অন্যান্য নথি সর্বোচ্চ ৫ মেগাবাইট।",
+                        "Upload high-resolution scans or photos of your credentials (JPG, JPEG, PNG, or PDF). Profile photos must be JPG/PNG up to 15 MB. All documents are stored in private, authenticated storage.",
+                        "আপনার সনদের পরিষ্কার স্ক্যান বা ছবি আপলোড করুন (জেপিজি, পিএনজি বা পিডিএফ)। প্রোফাইল ছবি সর্বোচ্চ ১৫ মেগাবাইট এবং অন্যান্য নথি সর্বোচ্চ ৫ মেগাবাইট।",
                       )}
                     </p>
                   </div>
@@ -2802,7 +2803,7 @@ export const NursePortal: React.FC<NursePortalProps> = ({
                               )}
                             </div>
                             <span style={{ fontSize: "11px", color: "#64748b" }}>
-                              {sec.imageOnly ? t("Accepted: JPG, PNG (Max 2 MB)", "গ্রহণযোগ্য: জেপিজি, পিএনজি (সর্বোচ্চ ২ মেগাবাইট)") : t("Accepted: JPG, PNG, PDF (Max 5 MB)", "গ্রহণযোগ্য: জেপিজি, পিএনজি, পিডিএফ (সর্বোচ্চ ৫ মেগাবাইট)")}
+                              {sec.imageOnly ? t("Accepted: JPG, PNG (Max 15 MB)", "গ্রহণযোগ্য: জেপিজি, পিএনজি (সর্বোচ্চ ১৫ মেগাবাইট)") : t("Accepted: JPG, PNG, PDF (Max 5 MB)", "গ্রহণযোগ্য: জেপিজি, পিএনজি, পিডিএফ (সর্বোচ্চ ৫ মেগাবাইট)")}
                             </span>
                             {hasError && (
                               <p style={{ color: "#ef4444", fontSize: "12px", margin: "4px 0 0", fontWeight: 600 }}>

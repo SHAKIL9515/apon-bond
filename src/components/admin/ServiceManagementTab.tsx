@@ -516,7 +516,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px", width: "100%", maxWidth: "100%", boxSizing: "border-box", overflowX: "hidden" }}>
       {/* Header & Sub-Tab Bar */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "16px" }}>
         <div>
@@ -707,6 +707,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
           {/* Action Toolbar & Filters */}
           <div
+            className="admin-toolbar-row"
             style={{
               background: "#ffffff",
               padding: "16px",
@@ -720,9 +721,9 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               justifyContent: "space-between",
             }}
           >
-            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center", flex: 1 }}>
+            <div className="admin-toolbar-filters" style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center", flex: 1 }}>
               {/* Search */}
-              <div style={{ position: "relative", minWidth: "220px", flex: "1 1 220px" }}>
+              <div className="admin-search-box">
                 <input
                   type="text"
                   placeholder={t("Search service title or tag...", "সেবার নাম বা ট্যাগ খুঁজুন...")}
@@ -768,7 +769,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               </select>
 
               {/* Status Filter */}
-              <div style={{ display: "flex", gap: "4px" }}>
+              <div className="admin-status-filter-group" style={{ display: "flex", gap: "4px" }}>
                 {(["all", "active", "inactive"] as const).map((st) => (
                   <button
                     key={st}
@@ -792,7 +793,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
             </div>
 
             {/* Right Buttons: Add Service & Refresh */}
-            <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+            <div className="admin-toolbar-actions" style={{ display: "flex", gap: "10px", alignItems: "center" }}>
               <button
                 onClick={loadData}
                 disabled={loading}
@@ -877,208 +878,428 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                 </button>
               </div>
             ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
-                  <thead>
-                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Service Title", "সেবার নাম")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Category", "ক্যাটাগরি")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Price (BDT ৳)", "নির্ধারিত মূল্য")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Shift / Duration", "শিফট / সময়কাল")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Status", "স্ট্যাটাস")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700, textAlign: "right" }}>{t("Actions", "অ্যাকশন")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredServices.map((srv) => {
-                      const cat = categoryMap.get(srv.categoryId);
-                      return (
-                        <tr
-                          key={srv.id}
-                          style={{
-                            borderBottom: "1px solid #f1f5f9",
-                            transition: "background 0.1s",
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                        >
-                          {/* Title & Bengali with Thumbnail */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                              {srv.imageUrl ? (
-                                <img
-                                  src={srv.imageUrl}
-                                  alt={srv.title}
-                                  style={{
-                                    width: "40px",
-                                    height: "40px",
-                                    borderRadius: "8px",
-                                    objectFit: "cover",
-                                    border: "1px solid #e2e8f0",
-                                    flexShrink: 0,
-                                  }}
-                                  onError={(e) => {
-                                    (e.target as HTMLElement).style.display = "none";
-                                  }}
-                                />
-                              ) : (
-                                <div
-                                  style={{
-                                    width: "40px",
-                                    height: "40px",
-                                    borderRadius: "8px",
-                                    background: "#f1f5f9",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    fontSize: "18px",
-                                    border: "1px solid #e2e8f0",
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  🏷️
+              <>
+                {/* Desktop Table View (> 640px) */}
+                <div className="admin-table-desktop">
+                  <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Service Title", "সেবার নাম")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Category", "ক্যাটাগরি")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Price (BDT ৳)", "নির্ধারিত মূল্য")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Shift / Duration", "শিফট / সময়কাল")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Status", "স্ট্যাটাস")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700, textAlign: "right" }}>{t("Actions", "অ্যাকশন")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredServices.map((srv) => {
+                        const cat = categoryMap.get(srv.categoryId);
+                        return (
+                          <tr
+                            key={srv.id}
+                            style={{
+                              borderBottom: "1px solid #f1f5f9",
+                              transition: "background 0.1s",
+                            }}
+                            onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
+                            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                          >
+                            {/* Title & Bengali with Thumbnail */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                                {srv.imageUrl ? (
+                                  <img
+                                    src={srv.imageUrl}
+                                    alt={srv.title}
+                                    style={{
+                                      width: "40px",
+                                      height: "40px",
+                                      borderRadius: "8px",
+                                      objectFit: "cover",
+                                      border: "1px solid #e2e8f0",
+                                      flexShrink: 0,
+                                    }}
+                                    onError={(e) => {
+                                      (e.target as HTMLElement).style.display = "none";
+                                    }}
+                                  />
+                                ) : (
+                                  <div
+                                    style={{
+                                      width: "40px",
+                                      height: "40px",
+                                      borderRadius: "8px",
+                                      background: "#f1f5f9",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      fontSize: "18px",
+                                      border: "1px solid #e2e8f0",
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    🏷️
+                                  </div>
+                                )}
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "14px" }}>{srv.title}</div>
+                                  <div style={{ color: "#64748b", fontSize: "12px", marginTop: "2px" }}>{srv.bnTitle}</div>
+                                  {srv.tag && (
+                                    <span
+                                      style={{
+                                        display: "inline-block",
+                                        marginTop: "4px",
+                                        background: "#e0f2fe",
+                                        color: "#0369a1",
+                                        padding: "2px 8px",
+                                        borderRadius: "10px",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      {srv.tag}
+                                    </span>
+                                  )}
                                 </div>
-                              )}
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "14px" }}>{srv.title}</div>
-                                <div style={{ color: "#64748b", fontSize: "12px", marginTop: "2px" }}>{srv.bnTitle}</div>
-                                {srv.tag && (
+                              </div>
+                            </td>
+
+                            {/* Category Badge */}
+                            <td style={{ padding: "14px 16px" }}>
+                              {cat ? (
+                                <div>
                                   <span
                                     style={{
                                       display: "inline-block",
-                                      marginTop: "4px",
-                                      background: "#e0f2fe",
-                                      color: "#0369a1",
-                                      padding: "2px 8px",
-                                      borderRadius: "10px",
-                                      fontSize: "11px",
+                                      background: cat.isActive ? "#f0fdf4" : "#f1f5f9",
+                                      color: cat.isActive ? "#15803d" : "#64748b",
+                                      border: `1px solid ${cat.isActive ? "#bbf7d0" : "#e2e8f0"}`,
+                                      padding: "3px 9px",
+                                      borderRadius: "12px",
+                                      fontSize: "12px",
                                       fontWeight: 600,
                                     }}
                                   >
-                                    {srv.tag}
+                                    {cat.name}
                                   </span>
-                                )}
-                              </div>
-                            </div>
-                          </td>
+                                  {!cat.isActive && (
+                                    <div style={{ fontSize: "11px", color: "#dc2626", marginTop: "2px" }}>
+                                      ⚠️ {t("Category Inactive", "ক্যাটাগরি নিষ্ক্রিয়")}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span style={{ color: "#94a3b8" }}>—</span>
+                              )}
+                            </td>
 
-                          {/* Category Badge */}
-                          <td style={{ padding: "14px 16px" }}>
-                            {cat ? (
-                              <div>
+                            {/* Price & Unit */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <div style={{ color: "#042F2E", fontWeight: 800, fontSize: "15px" }}>
+                                ৳{srv.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </div>
+                              <div style={{ color: "#64748b", fontSize: "12px" }}>
+                                / {bn ? srv.bnPricingUnit : srv.pricingUnit}
+                              </div>
+                            </td>
+
+                            {/* Duration */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <div style={{ fontWeight: 600, color: "#334155" }}>{srv.duration}</div>
+                              <div style={{ color: "#64748b", fontSize: "12px" }}>{srv.bnDuration}</div>
+                            </td>
+
+                            {/* Status */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  padding: "4px 10px",
+                                  borderRadius: "12px",
+                                  fontSize: "12px",
+                                  fontWeight: 700,
+                                  background: srv.isActive ? "#DCFCE7" : "#F1F5F9",
+                                  color: srv.isActive ? "#166534" : "#64748b",
+                                  border: `1px solid ${srv.isActive ? "#BBF7D0" : "#E2E8F0"}`,
+                                }}
+                              >
                                 <span
                                   style={{
-                                    display: "inline-block",
-                                    background: cat.isActive ? "#f0fdf4" : "#f1f5f9",
-                                    color: cat.isActive ? "#15803d" : "#64748b",
-                                    border: `1px solid ${cat.isActive ? "#bbf7d0" : "#e2e8f0"}`,
-                                    padding: "3px 9px",
-                                    borderRadius: "12px",
+                                    width: "6px",
+                                    height: "6px",
+                                    borderRadius: "50%",
+                                    background: srv.isActive ? "#16a34a" : "#94a3b8",
+                                  }}
+                                />
+                                {srv.isActive ? t("Active", "সক্রিয়") : t("Inactive", "নিষ্ক্রিয়")}
+                              </span>
+                            </td>
+
+                            {/* Actions */}
+                            <td style={{ padding: "14px 16px", textAlign: "right" }}>
+                              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                                <button
+                                  onClick={() => openEditService(srv)}
+                                  style={{
+                                    padding: "6px 12px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #cbd5e1",
+                                    background: "#ffffff",
+                                    color: "#0D9488",
                                     fontSize: "12px",
-                                    fontWeight: 600,
+                                    fontWeight: 700,
+                                    cursor: "pointer",
+                                    transition: "all 0.1s",
+                                  }}
+                                  title={t("Edit service information and pricing", "সেবার তথ্য ও মূল্য সম্পাদনা করুন")}
+                                >
+                                  ✏️ {t("Edit & Price", "সম্পাদনা ও মূল্য")}
+                                </button>
+
+                                <button
+                                  onClick={() => handleToggleServiceStatus(srv)}
+                                  style={{
+                                    padding: "6px 12px",
+                                    borderRadius: "6px",
+                                    border: srv.isActive ? "1px solid #fecaca" : "1px solid #bbf7d0",
+                                    background: srv.isActive ? "#fef2f2" : "#f0fdf4",
+                                    color: srv.isActive ? "#dc2626" : "#15803d",
+                                    fontSize: "12px",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
                                   }}
                                 >
-                                  {cat.name}
-                                </span>
-                                {!cat.isActive && (
-                                  <div style={{ fontSize: "11px", color: "#dc2626", marginTop: "2px" }}>
-                                    ⚠️ {t("Category Inactive", "ক্যাটাগরি নিষ্ক্রিয়")}
-                                  </div>
-                                )}
+                                  {srv.isActive ? t("Deactivate", "নিষ্ক্রিয় করুন") : t("Activate", "সক্রিয় করুন")}
+                                </button>
                               </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cards View (<= 640px) */}
+                <div className="admin-cards-mobile">
+                  {filteredServices.map((srv) => {
+                    const cat = categoryMap.get(srv.categoryId);
+                    return (
+                      <div
+                        key={`card-${srv.id}`}
+                        style={{
+                          background: "#ffffff",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "14px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "12px",
+                          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                        }}
+                      >
+                        {/* Header: Image + Title/BN + Status Badge */}
+                        <div style={{ display: "flex", gap: "12px", alignItems: "flex-start" }}>
+                          {srv.imageUrl ? (
+                            <img
+                              src={srv.imageUrl}
+                              alt={srv.title}
+                              style={{
+                                width: "48px",
+                                height: "48px",
+                                borderRadius: "8px",
+                                objectFit: "cover",
+                                border: "1px solid #e2e8f0",
+                                flexShrink: 0,
+                              }}
+                              onError={(e) => {
+                                (e.target as HTMLElement).style.display = "none";
+                              }}
+                            />
+                          ) : (
+                            <div
+                              style={{
+                                width: "48px",
+                                height: "48px",
+                                borderRadius: "8px",
+                                background: "#f1f5f9",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                fontSize: "20px",
+                                border: "1px solid #e2e8f0",
+                                flexShrink: 0,
+                              }}
+                            >
+                              🏷️
+                            </div>
+                          )}
+
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                              <div>
+                                <h4 style={{ margin: 0, fontWeight: 700, color: "#0f172a", fontSize: "14px", lineHeight: "1.3" }}>
+                                  {srv.title}
+                                </h4>
+                                <div style={{ color: "#64748b", fontSize: "12px", marginTop: "2px" }}>
+                                  {srv.bnTitle}
+                                </div>
+                              </div>
+                              {/* Status Badge */}
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  padding: "3px 8px",
+                                  borderRadius: "12px",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  background: srv.isActive ? "#DCFCE7" : "#F1F5F9",
+                                  color: srv.isActive ? "#166534" : "#64748b",
+                                  border: `1px solid ${srv.isActive ? "#BBF7D0" : "#E2E8F0"}`,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: "5px",
+                                    height: "5px",
+                                    borderRadius: "50%",
+                                    background: srv.isActive ? "#16a34a" : "#94a3b8",
+                                  }}
+                                />
+                                {srv.isActive ? t("Active", "সক্রিয়") : t("Inactive", "নিষ্ক্রিয়")}
+                              </span>
+                            </div>
+
+                            {/* Tag */}
+                            {srv.tag && (
+                              <span
+                                style={{
+                                  display: "inline-block",
+                                  marginTop: "6px",
+                                  background: "#e0f2fe",
+                                  color: "#0369a1",
+                                  padding: "2px 8px",
+                                  borderRadius: "10px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {srv.tag}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Details Grid: Category, Duration, Price */}
+                        <div
+                          style={{
+                            background: "#f8fafc",
+                            borderRadius: "8px",
+                            padding: "10px 12px",
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: "8px",
+                            fontSize: "12px",
+                          }}
+                        >
+                          {/* Category */}
+                          <div>
+                            <span style={{ color: "#64748b", display: "block", fontSize: "11px", marginBottom: "2px" }}>
+                              {t("Category", "ক্যাটাগরি")}
+                            </span>
+                            {cat ? (
+                              <span
+                                style={{
+                                  fontWeight: 600,
+                                  color: cat.isActive ? "#15803d" : "#64748b",
+                                }}
+                              >
+                                {cat.name}
+                                {!cat.isActive && " (Inactive)"}
+                              </span>
                             ) : (
                               <span style={{ color: "#94a3b8" }}>—</span>
                             )}
-                          </td>
-
-                          {/* Price & Unit */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <div style={{ color: "#042F2E", fontWeight: 800, fontSize: "15px" }}>
-                              ৳{srv.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </div>
-                            <div style={{ color: "#64748b", fontSize: "12px" }}>
-                              / {bn ? srv.bnPricingUnit : srv.pricingUnit}
-                            </div>
-                          </td>
+                          </div>
 
                           {/* Duration */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <div style={{ fontWeight: 600, color: "#334155" }}>{srv.duration}</div>
-                            <div style={{ color: "#64748b", fontSize: "12px" }}>{srv.bnDuration}</div>
-                          </td>
-
-                          {/* Status */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "5px",
-                                padding: "4px 10px",
-                                borderRadius: "12px",
-                                fontSize: "12px",
-                                fontWeight: 700,
-                                background: srv.isActive ? "#DCFCE7" : "#F1F5F9",
-                                color: srv.isActive ? "#166534" : "#64748b",
-                                border: `1px solid ${srv.isActive ? "#BBF7D0" : "#E2E8F0"}`,
-                              }}
-                            >
-                              <span
-                                style={{
-                                  width: "6px",
-                                  height: "6px",
-                                  borderRadius: "50%",
-                                  background: srv.isActive ? "#16a34a" : "#94a3b8",
-                                }}
-                              />
-                              {srv.isActive ? t("Active", "সক্রিয়") : t("Inactive", "নিষ্ক্রিয়")}
+                          <div>
+                            <span style={{ color: "#64748b", display: "block", fontSize: "11px", marginBottom: "2px" }}>
+                              {t("Duration", "সময়কাল")}
                             </span>
-                          </td>
+                            <span style={{ fontWeight: 600, color: "#334155" }}>
+                              {srv.duration}
+                            </span>
+                          </div>
 
-                          {/* Actions */}
-                          <td style={{ padding: "14px 16px", textAlign: "right" }}>
-                            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-                              <button
-                                onClick={() => openEditService(srv)}
-                                style={{
-                                  padding: "6px 12px",
-                                  borderRadius: "6px",
-                                  border: "1px solid #cbd5e1",
-                                  background: "#ffffff",
-                                  color: "#0D9488",
-                                  fontSize: "12px",
-                                  fontWeight: 700,
-                                  cursor: "pointer",
-                                  transition: "all 0.1s",
-                                }}
-                                title={t("Edit service information and pricing", "সেবার তথ্য ও মূল্য সম্পাদনা করুন")}
-                              >
-                                ✏️ {t("Edit & Price", "সম্পাদনা ও মূল্য")}
-                              </button>
+                          {/* Price & Unit */}
+                          <div style={{ gridColumn: "1 / -1", paddingTop: "6px", borderTop: "1px dashed #e2e8f0" }}>
+                            <span style={{ color: "#64748b", fontSize: "11px", marginRight: "6px" }}>
+                              {t("Price", "মূল্য")}:
+                            </span>
+                            <span style={{ color: "#042F2E", fontWeight: 800, fontSize: "15px" }}>
+                              ৳{srv.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                            <span style={{ color: "#64748b", fontSize: "12px", marginLeft: "4px" }}>
+                              / {bn ? srv.bnPricingUnit : srv.pricingUnit}
+                            </span>
+                          </div>
+                        </div>
 
-                              <button
-                                onClick={() => handleToggleServiceStatus(srv)}
-                                style={{
-                                  padding: "6px 12px",
-                                  borderRadius: "6px",
-                                  border: srv.isActive ? "1px solid #fecaca" : "1px solid #bbf7d0",
-                                  background: srv.isActive ? "#fef2f2" : "#f0fdf4",
-                                  color: srv.isActive ? "#dc2626" : "#15803d",
-                                  fontSize: "12px",
-                                  fontWeight: 700,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                {srv.isActive ? t("Deactivate", "নিষ্ক্রিয় করুন") : t("Activate", "সক্রিয় করুন")}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                        {/* Actions */}
+                        <div style={{ display: "flex", gap: "8px", paddingTop: "2px" }}>
+                          <button
+                            onClick={() => openEditService(srv)}
+                            style={{
+                              flex: 1,
+                              padding: "8px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#0D9488",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              textAlign: "center",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: "4px",
+                            }}
+                            title={t("Edit service information and pricing", "সেবার তথ্য ও মূল্য সম্পাদনা করুন")}
+                          >
+                            ✏️ {t("Edit & Price", "সম্পাদনা ও মূল্য")}
+                          </button>
+
+                          <button
+                            onClick={() => handleToggleServiceStatus(srv)}
+                            style={{
+                              flex: 1,
+                              padding: "8px 12px",
+                              borderRadius: "6px",
+                              border: srv.isActive ? "1px solid #fecaca" : "1px solid #bbf7d0",
+                              background: srv.isActive ? "#fef2f2" : "#f0fdf4",
+                              color: srv.isActive ? "#dc2626" : "#15803d",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              textAlign: "center",
+                            }}
+                          >
+                            {srv.isActive ? t("Deactivate", "নিষ্ক্রিয় করুন") : t("Activate", "সক্রিয় করুন")}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -1091,6 +1312,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
           {/* Action Toolbar & Filters */}
           <div
+            className="admin-toolbar-row"
             style={{
               background: "#ffffff",
               padding: "16px",
@@ -1104,9 +1326,9 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               justifyContent: "space-between",
             }}
           >
-            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center", flex: 1 }}>
+            <div className="admin-toolbar-filters" style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center", flex: 1 }}>
               {/* Search */}
-              <div style={{ position: "relative", minWidth: "240px", flex: "1 1 240px" }}>
+              <div className="admin-search-box">
                 <input
                   type="text"
                   placeholder={t("Search categories...", "ক্যাটাগরি খুঁজুন...")}
@@ -1128,7 +1350,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               </div>
 
               {/* Status Filter */}
-              <div style={{ display: "flex", gap: "4px" }}>
+              <div className="admin-status-filter-group" style={{ display: "flex", gap: "4px" }}>
                 {(["all", "active", "inactive"] as const).map((st) => (
                   <button
                     key={st}
@@ -1152,7 +1374,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
             </div>
 
             {/* Right Buttons: Add Category & Refresh */}
-            <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+            <div className="admin-toolbar-actions" style={{ display: "flex", gap: "10px", alignItems: "center" }}>
               <button
                 onClick={loadData}
                 disabled={loading}
@@ -1237,182 +1459,375 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                 </button>
               </div>
             ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
-                  <thead>
-                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Category Name", "ক্যাটাগরির নাম")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Description", "বিবরণ")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Display Order", "ক্রম")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Services Count", "সেবার সংখ্যা")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Status", "স্ট্যাটাস")}</th>
-                      <th style={{ padding: "12px 16px", fontWeight: 700, textAlign: "right" }}>{t("Actions", "অ্যাকশন")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredCategories.map((cat) => {
-                      const activeCount = activeServiceCountPerCategory.get(cat.id) || 0;
-                      const totalCount = totalServiceCountPerCategory.get(cat.id) || 0;
-                      return (
-                        <tr
-                          key={cat.id}
-                          style={{
-                            borderBottom: "1px solid #f1f5f9",
-                            transition: "background 0.1s",
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                        >
-                          {/* Name & Bengali */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                              {cat.imageUrl ? (
-                                <img
-                                  src={cat.imageUrl}
-                                  alt={cat.name}
+              <>
+                {/* Desktop Table View (> 640px) */}
+                <div className="admin-table-desktop">
+                  <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Category Name", "ক্যাটাগরির নাম")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Description", "বিবরণ")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Display Order", "ক্রম")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Services Count", "সেবার সংখ্যা")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700 }}>{t("Status", "স্ট্যাটাস")}</th>
+                        <th style={{ padding: "12px 16px", fontWeight: 700, textAlign: "right" }}>{t("Actions", "অ্যাকশন")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredCategories.map((cat) => {
+                        const activeCount = activeServiceCountPerCategory.get(cat.id) || 0;
+                        const totalCount = totalServiceCountPerCategory.get(cat.id) || 0;
+                        return (
+                          <tr
+                            key={cat.id}
+                            style={{
+                              borderBottom: "1px solid #f1f5f9",
+                              transition: "background 0.1s",
+                            }}
+                            onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
+                            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                          >
+                            {/* Name & Bengali */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                                {cat.imageUrl ? (
+                                  <img
+                                    src={cat.imageUrl}
+                                    alt={cat.name}
+                                    style={{
+                                      width: "36px",
+                                      height: "36px",
+                                      borderRadius: "8px",
+                                      objectFit: "cover",
+                                      border: "1px solid #cbd5e1",
+                                      flexShrink: 0,
+                                    }}
+                                    onError={(e) => {
+                                      (e.target as HTMLElement).style.display = "none";
+                                    }}
+                                  />
+                                ) : (
+                                  <div
+                                    style={{
+                                      width: "36px",
+                                      height: "36px",
+                                      borderRadius: "8px",
+                                      background: "#f0fdf4",
+                                      color: "#15803d",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      fontWeight: 800,
+                                      fontSize: "16px",
+                                      border: "1px solid #bbf7d0",
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {cat.icon === "plus" ? "➕" : cat.icon === "heart" ? "❤️" : "📁"}
+                                  </div>
+                                )}
+                                <div>
+                                  <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "14px" }}>{cat.name}</div>
+                                  <div style={{ color: "#64748b", fontSize: "12px", marginTop: "1px" }}>{cat.bnName}</div>
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* Description */}
+                            <td style={{ padding: "14px 16px", color: "#475569", maxWidth: "280px" }}>
+                              <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {cat.description || t("No description provided", "কোন বিবরণ নেই")}
+                              </div>
+                            </td>
+
+                            {/* Display Order */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <span
+                                style={{
+                                  background: "#f1f5f9",
+                                  color: "#475569",
+                                  padding: "3px 8px",
+                                  borderRadius: "6px",
+                                  fontWeight: 700,
+                                  fontSize: "12px",
+                                }}
+                              >
+                                #{cat.displayOrder}
+                              </span>
+                            </td>
+
+                            {/* Services Count */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <div style={{ fontWeight: 700, color: "#334155" }}>
+                                {activeCount} {t("active", "সক্রিয়")}
+                              </div>
+                              <div style={{ color: "#64748b", fontSize: "11px" }}>
+                                ({totalCount} {t("total packages", "মোট প্যাকেজ")})
+                              </div>
+                            </td>
+
+                            {/* Status */}
+                            <td style={{ padding: "14px 16px" }}>
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  padding: "4px 10px",
+                                  borderRadius: "12px",
+                                  fontSize: "12px",
+                                  fontWeight: 700,
+                                  background: cat.isActive ? "#DCFCE7" : "#F1F5F9",
+                                  color: cat.isActive ? "#166534" : "#64748b",
+                                  border: `1px solid ${cat.isActive ? "#BBF7D0" : "#E2E8F0"}`,
+                                }}
+                              >
+                                <span
                                   style={{
-                                    width: "36px",
-                                    height: "36px",
-                                    borderRadius: "8px",
-                                    objectFit: "cover",
-                                    border: "1px solid #cbd5e1",
-                                    flexShrink: 0,
-                                  }}
-                                  onError={(e) => {
-                                    (e.target as HTMLElement).style.display = "none";
+                                    width: "6px",
+                                    height: "6px",
+                                    borderRadius: "50%",
+                                    background: cat.isActive ? "#16a34a" : "#94a3b8",
                                   }}
                                 />
-                              ) : (
-                                <div
+                                {cat.isActive ? t("Active", "সক্রিয়") : t("Inactive", "নিষ্ক্রিয়")}
+                              </span>
+                            </td>
+
+                            {/* Actions */}
+                            <td style={{ padding: "14px 16px", textAlign: "right" }}>
+                              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                                <button
+                                  onClick={() => openEditCategory(cat)}
                                   style={{
-                                    width: "36px",
-                                    height: "36px",
-                                    borderRadius: "8px",
-                                    background: "#f0fdf4",
-                                    color: "#15803d",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    fontWeight: 800,
-                                    fontSize: "16px",
-                                    border: "1px solid #bbf7d0",
-                                    flexShrink: 0,
+                                    padding: "6px 12px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #cbd5e1",
+                                    background: "#ffffff",
+                                    color: "#0D9488",
+                                    fontSize: "12px",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
+                                  }}
+                                  title={t("Edit category", "ক্যাটাগরি সম্পাদনা করুন")}
+                                >
+                                  ✏️ {t("Edit", "সম্পাদনা")}
+                                </button>
+
+                                <button
+                                  onClick={() => handleToggleCategoryStatus(cat)}
+                                  style={{
+                                    padding: "6px 12px",
+                                    borderRadius: "6px",
+                                    border: cat.isActive ? "1px solid #fecaca" : "1px solid #bbf7d0",
+                                    background: cat.isActive ? "#fef2f2" : "#f0fdf4",
+                                    color: cat.isActive ? "#dc2626" : "#15803d",
+                                    fontSize: "12px",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
                                   }}
                                 >
-                                  {cat.icon === "plus" ? "➕" : cat.icon === "heart" ? "❤️" : "📁"}
-                                </div>
-                              )}
-                              <div>
-                                <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "14px" }}>{cat.name}</div>
-                                <div style={{ color: "#64748b", fontSize: "12px", marginTop: "1px" }}>{cat.bnName}</div>
+                                  {cat.isActive ? t("Deactivate", "নিষ্ক্রিয় করুন") : t("Activate", "সক্রিয় করুন")}
+                                </button>
                               </div>
-                            </div>
-                          </td>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
 
-                          {/* Description */}
-                          <td style={{ padding: "14px 16px", color: "#475569", maxWidth: "280px" }}>
-                            <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {cat.description || t("No description provided", "কোন বিবরণ নেই")}
+                {/* Mobile Cards View (<= 640px) */}
+                <div className="admin-cards-mobile">
+                  {filteredCategories.map((cat) => {
+                    const activeCount = activeServiceCountPerCategory.get(cat.id) || 0;
+                    const totalCount = totalServiceCountPerCategory.get(cat.id) || 0;
+                    return (
+                      <div
+                        key={`cat-card-${cat.id}`}
+                        style={{
+                          background: "#ffffff",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "14px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "12px",
+                          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                        }}
+                      >
+                        {/* Header: Icon/Image + Name/BN + Status Badge */}
+                        <div style={{ display: "flex", gap: "12px", alignItems: "flex-start" }}>
+                          {cat.imageUrl ? (
+                            <img
+                              src={cat.imageUrl}
+                              alt={cat.name}
+                              style={{
+                                width: "44px",
+                                height: "44px",
+                                borderRadius: "8px",
+                                objectFit: "cover",
+                                border: "1px solid #cbd5e1",
+                                flexShrink: 0,
+                              }}
+                              onError={(e) => {
+                                (e.target as HTMLElement).style.display = "none";
+                              }}
+                            />
+                          ) : (
+                            <div
+                              style={{
+                                width: "44px",
+                                height: "44px",
+                                borderRadius: "8px",
+                                background: "#f0fdf4",
+                                color: "#15803d",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                fontWeight: 800,
+                                fontSize: "18px",
+                                border: "1px solid #bbf7d0",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {cat.icon === "plus" ? "➕" : cat.icon === "heart" ? "❤️" : "📁"}
                             </div>
-                          </td>
+                          )}
 
-                          {/* Display Order */}
-                          <td style={{ padding: "14px 16px" }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                              <div>
+                                <h4 style={{ margin: 0, fontWeight: 700, color: "#0f172a", fontSize: "14px", lineHeight: "1.3" }}>
+                                  {cat.name}
+                                </h4>
+                                <div style={{ color: "#64748b", fontSize: "12px", marginTop: "2px" }}>
+                                  {cat.bnName}
+                                </div>
+                              </div>
+                              {/* Status Badge */}
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  padding: "3px 8px",
+                                  borderRadius: "12px",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  background: cat.isActive ? "#DCFCE7" : "#F1F5F9",
+                                  color: cat.isActive ? "#166534" : "#64748b",
+                                  border: `1px solid ${cat.isActive ? "#BBF7D0" : "#E2E8F0"}`,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: "5px",
+                                    height: "5px",
+                                    borderRadius: "50%",
+                                    background: cat.isActive ? "#16a34a" : "#94a3b8",
+                                  }}
+                                />
+                                {cat.isActive ? t("Active", "সক্রিয়") : t("Inactive", "নিষ্ক্রিয়")}
+                              </span>
+                            </div>
+
+                            {cat.description && (
+                              <p style={{ margin: "6px 0 0", color: "#475569", fontSize: "12px", lineHeight: "1.4" }}>
+                                {cat.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Details: Display Order & Services Count */}
+                        <div
+                          style={{
+                            background: "#f8fafc",
+                            borderRadius: "8px",
+                            padding: "10px 12px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            fontSize: "12px",
+                          }}
+                        >
+                          <div>
+                            <span style={{ color: "#64748b", marginRight: "6px" }}>{t("Display Order", "ক্রম")}:</span>
                             <span
                               style={{
                                 background: "#f1f5f9",
                                 color: "#475569",
-                                padding: "3px 8px",
-                                borderRadius: "6px",
+                                padding: "2px 6px",
+                                borderRadius: "4px",
                                 fontWeight: 700,
-                                fontSize: "12px",
+                                fontSize: "11px",
                               }}
                             >
                               #{cat.displayOrder}
                             </span>
-                          </td>
+                          </div>
 
-                          {/* Services Count */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <div style={{ fontWeight: 700, color: "#334155" }}>
+                          <div>
+                            <span style={{ fontWeight: 700, color: "#334155" }}>
                               {activeCount} {t("active", "সক্রিয়")}
-                            </div>
-                            <div style={{ color: "#64748b", fontSize: "11px" }}>
-                              ({totalCount} {t("total packages", "মোট প্যাকেজ")})
-                            </div>
-                          </td>
-
-                          {/* Status */}
-                          <td style={{ padding: "14px 16px" }}>
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "5px",
-                                padding: "4px 10px",
-                                borderRadius: "12px",
-                                fontSize: "12px",
-                                fontWeight: 700,
-                                background: cat.isActive ? "#DCFCE7" : "#F1F5F9",
-                                color: cat.isActive ? "#166534" : "#64748b",
-                                border: `1px solid ${cat.isActive ? "#BBF7D0" : "#E2E8F0"}`,
-                              }}
-                            >
-                              <span
-                                style={{
-                                  width: "6px",
-                                  height: "6px",
-                                  borderRadius: "50%",
-                                  background: cat.isActive ? "#16a34a" : "#94a3b8",
-                                }}
-                              />
-                              {cat.isActive ? t("Active", "সক্রিয়") : t("Inactive", "নিষ্ক্রিয়")}
+                            </span>{" "}
+                            <span style={{ color: "#64748b", fontSize: "11px" }}>
+                              ({totalCount} {t("total", "মোট")})
                             </span>
-                          </td>
+                          </div>
+                        </div>
 
-                          {/* Actions */}
-                          <td style={{ padding: "14px 16px", textAlign: "right" }}>
-                            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-                              <button
-                                onClick={() => openEditCategory(cat)}
-                                style={{
-                                  padding: "6px 12px",
-                                  borderRadius: "6px",
-                                  border: "1px solid #cbd5e1",
-                                  background: "#ffffff",
-                                  color: "#0D9488",
-                                  fontSize: "12px",
-                                  fontWeight: 700,
-                                  cursor: "pointer",
-                                }}
-                                title={t("Edit category", "ক্যাটাগরি সম্পাদনা করুন")}
-                              >
-                                ✏️ {t("Edit", "সম্পাদনা")}
-                              </button>
+                        {/* Actions */}
+                        <div style={{ display: "flex", gap: "8px", paddingTop: "2px" }}>
+                          <button
+                            onClick={() => openEditCategory(cat)}
+                            style={{
+                              flex: 1,
+                              padding: "8px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#0D9488",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              textAlign: "center",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: "4px",
+                            }}
+                            title={t("Edit category", "ক্যাটাগরি সম্পাদনা করুন")}
+                          >
+                            ✏️ {t("Edit", "সম্পাদনা")}
+                          </button>
 
-                              <button
-                                onClick={() => handleToggleCategoryStatus(cat)}
-                                style={{
-                                  padding: "6px 12px",
-                                  borderRadius: "6px",
-                                  border: cat.isActive ? "1px solid #fecaca" : "1px solid #bbf7d0",
-                                  background: cat.isActive ? "#fef2f2" : "#f0fdf4",
-                                  color: cat.isActive ? "#dc2626" : "#15803d",
-                                  fontSize: "12px",
-                                  fontWeight: 700,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                {cat.isActive ? t("Deactivate", "নিষ্ক্রিয় করুন") : t("Activate", "সক্রিয় করুন")}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          <button
+                            onClick={() => handleToggleCategoryStatus(cat)}
+                            style={{
+                              flex: 1,
+                              padding: "8px 12px",
+                              borderRadius: "6px",
+                              border: cat.isActive ? "1px solid #fecaca" : "1px solid #bbf7d0",
+                              background: cat.isActive ? "#fef2f2" : "#f0fdf4",
+                              color: cat.isActive ? "#dc2626" : "#15803d",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              textAlign: "center",
+                            }}
+                          >
+                            {cat.isActive ? t("Deactivate", "নিষ্ক্রিয় করুন") : t("Activate", "সক্রিয় করুন")}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -1439,11 +1854,15 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
           }}
         >
           <div
+            className="admin-responsive-modal"
             style={{
               background: "#ffffff",
               borderRadius: "16px",
               maxWidth: "540px",
               width: "100%",
+              maxHeight: "90vh",
+              display: "flex",
+              flexDirection: "column",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
               overflow: "hidden",
             }}
@@ -1456,6 +1875,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                 justifyContent: "space-between",
                 alignItems: "center",
                 background: "#f8fafc",
+                flexShrink: 0,
               }}
             >
               <div>
@@ -1480,7 +1900,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               </button>
             </div>
 
-            <form onSubmit={handleSaveCategory} style={{ padding: "24px" }}>
+            <form onSubmit={handleSaveCategory} className="admin-modal-body-scroll" style={{ padding: "24px", overflowY: "auto", flex: 1 }}>
               {categoryModalError && (
                 <div
                   style={{
@@ -1498,7 +1918,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                 </div>
               )}
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "14px" }}>
+              <div className="service-form-grid-2" style={{ marginBottom: "14px" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "13px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
                     {t("English Name", "ইংরেজি নাম")} <span style={{ color: "#dc2626" }}>*</span>
@@ -1564,7 +1984,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                 />
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "14px" }}>
+              <div className="service-form-grid-2" style={{ marginBottom: "14px" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "13px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
                     {t("Icon Key", "আইকন কি")}
@@ -1683,6 +2103,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               borderRadius: "16px",
               maxWidth: "460px",
               width: "100%",
+              boxSizing: "border-box",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
               padding: "24px",
             }}
@@ -1715,7 +2136,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               </div>
             )}
 
-            <div style={{ display: "flex", justifyContent: "center", gap: "12px" }}>
+            <div style={{ display: "flex", justifyContent: "center", gap: "12px", flexWrap: "wrap" }}>
               <button
                 disabled={categoryDeactivating}
                 onClick={() => setCategoryToDeactivate(null)}
@@ -1775,14 +2196,17 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
           }}
         >
           <div
+            className="admin-responsive-modal"
             style={{
               background: "#ffffff",
               borderRadius: "16px",
               maxWidth: "680px",
               width: "100%",
-              maxHeight: "92vh",
-              overflowY: "auto",
+              maxHeight: "90vh",
+              display: "flex",
+              flexDirection: "column",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
+              overflow: "hidden",
             }}
           >
             {/* Modal Header */}
@@ -1797,6 +2221,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                 position: "sticky",
                 top: 0,
                 zIndex: 2,
+                flexShrink: 0,
               }}
             >
               <div>
@@ -1821,7 +2246,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               </button>
             </div>
 
-            <form onSubmit={handleSaveService} style={{ padding: "24px" }}>
+            <form onSubmit={handleSaveService} className="admin-modal-body-scroll" style={{ padding: "24px", overflowY: "auto", flex: 1 }}>
               {serviceModalError && (
                 <div
                   style={{
@@ -1840,7 +2265,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               )}
 
               {/* Category & Tag */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "14px" }}>
+              <div className="service-form-grid-2" style={{ marginBottom: "14px" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "13px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
                     {t("Service Category", "সেবা ক্যাটাগরি")} <span style={{ color: "#dc2626" }}>*</span>
@@ -1890,7 +2315,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               </div>
 
               {/* Title & Bengali Title */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "18px" }}>
+              <div className="service-form-grid-2" style={{ marginBottom: "18px" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "13px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
                     {t("English Title", "ইংরেজি নাম")} <span style={{ color: "#dc2626" }}>*</span>
@@ -1956,7 +2381,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                   )}
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr", gap: "12px" }}>
+                <div className="service-form-grid-3">
                   <div>
                     <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#166534", marginBottom: "4px" }}>
                       {t("Price in BDT (৳)", "মূল্য (টাকা ৳)")} <span style={{ color: "#dc2626" }}>*</span>
@@ -2032,7 +2457,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginTop: "12px" }}>
+                <div className="service-form-grid-2" style={{ marginTop: "12px" }}>
                   <div>
                     <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#166534", marginBottom: "4px" }}>
                       {t("Duration (EN)", "সময়কাল (ইংরেজি)")} <span style={{ color: "#dc2626" }}>*</span>
@@ -2245,6 +2670,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               borderRadius: "16px",
               maxWidth: "460px",
               width: "100%",
+              boxSizing: "border-box",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
               padding: "24px",
             }}
@@ -2260,7 +2686,7 @@ export const ServiceManagementTab: React.FC<ServiceManagementTabProps> = ({ curr
               )}
             </p>
 
-            <div style={{ display: "flex", justifyContent: "center", gap: "12px" }}>
+            <div style={{ display: "flex", justifyContent: "center", gap: "12px", flexWrap: "wrap" }}>
               <button
                 disabled={serviceDeactivating}
                 onClick={() => setServiceToDeactivate(null)}

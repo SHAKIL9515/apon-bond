@@ -8,6 +8,7 @@ import {
   resolveDocumentPath,
   saveDocumentToPrivateStorage,
   validateDocumentFile,
+  MAX_MULTIPART_IMAGE_PAYLOAD_BYTES,
 } from "../services/storage.service.js";
 
 const VALID_BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
@@ -522,7 +523,7 @@ export class NurseController {
       if (!hasPhotoDoc) {
         res.status(400).json({
           success: false,
-          message: "Nurse Profile Photo is mandatory. Please upload your profile photo (JPG/PNG, max 2 MB).",
+          message: "Nurse Profile Photo is mandatory. Please upload your profile photo (JPG/PNG, max 15 MB).",
         });
         return;
       }
@@ -675,7 +676,7 @@ export class NurseController {
       // Parse multipart body
       let parsed;
       try {
-        parsed = await parseMultipartRequest(req);
+        parsed = await parseMultipartRequest(req, MAX_MULTIPART_IMAGE_PAYLOAD_BYTES);
       } catch (parseErr: any) {
         res.status(400).json({
           success: false,

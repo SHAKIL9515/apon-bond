@@ -8,6 +8,7 @@ import {
   type ClientProfile,
   type UpdateClientProfileInput,
 } from "../../services/clientApi";
+import { MAX_IMAGE_FILE_BYTES } from "../../constants/upload.constants";
 
 interface ClientProfileTabProps {
   lang: "en" | "bn";
@@ -56,12 +57,12 @@ export const ClientProfileTab: React.FC<ClientProfileTabProps> = ({ lang, onProf
     e.target.value = "";
     setAvatarError(null);
 
-    // Enforce 2 MB size ceiling
-    if (file.size > 2 * 1024 * 1024) {
+    // Enforce 15 MB size ceiling
+    if (file.size > MAX_IMAGE_FILE_BYTES) {
       setAvatarError(
         t(
-          "Image file exceeds 2 MB. Please select a photo smaller than 2 MB.",
-          "ছবির আকার ২ মেগাবাইট অতিক্রম করেছে। অনুগ্রহ করে ২ মেগাবাইটের কম সাইজের ছবি নির্বাচন করুন।",
+          "Image file exceeds limit. Maximum image size is 15 MB.",
+          "ছবির আকার সীমা অতিক্রম করেছে। ছবির সর্বোচ্চ সাইজ ১৫ মেগাবাইট।",
         ),
       );
       return;

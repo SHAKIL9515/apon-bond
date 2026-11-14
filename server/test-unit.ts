@@ -45,9 +45,18 @@ import {
   saveDocumentToPrivateStorage,
   resolveDocumentPath,
   deleteDocumentFile,
+  validateServiceImage,
+  validateClientProfilePicture,
+  optimizeImageBuffer,
+  OPTIMIZATION_PROFILES,
+  MAX_SAFE_IMAGE_DIMENSION,
+  MAX_SAFE_IMAGE_PIXELS,
+  MAX_IMAGE_UPLOAD_BYTES,
   MAX_PROFILE_PHOTO_BYTES,
+  MAX_SERVICE_IMAGE_BYTES,
   MAX_DOCUMENT_BYTES,
 } from "./services/storage.service.js";
+import sharp from "sharp";
 import { createRateLimiter } from "./middleware/rateLimit.js";
 import { env, resolveJwtSecret } from "./config/env.js";
 import { adminRoutes } from "./routes/admin.routes.js";
@@ -2671,8 +2680,8 @@ async function runUnitTests() {
     const oversizedPhotoBuffer = Buffer.alloc(MAX_PROFILE_PHOTO_BYTES + 1024);
     oversizedPhotoBuffer[0] = 0xff; oversizedPhotoBuffer[1] = 0xd8; oversizedPhotoBuffer[2] = 0xff;
     const photoOversizedValidation = validateDocumentFile(oversizedPhotoBuffer, "PROFILE_PHOTO", "large.jpg");
-    assert(photoOversizedValidation.valid === false && (photoOversizedValidation as any).error.includes("exceeds the maximum allowed limit of 2 MB"),
-      "validateDocumentFile rejects profile photos exceeding 2 MB limit");
+    assert(photoOversizedValidation.valid === false && (photoOversizedValidation as any).error.includes("exceeds the maximum allowed limit of 15 MB"),
+      "validateDocumentFile rejects profile photos exceeding 15 MB limit");
 
     // Documents: PDF, JPG, PNG allowed, max 5 MB
     const certValidationPdf = validateDocumentFile(validPdfBuffer, "EDUCATIONAL_CERTIFICATE", "diploma.pdf");
@@ -3094,8 +3103,8 @@ async function runUnitTests() {
     const badMimeVal = validateDocumentFile(Buffer.from("invalid-exe-file-bytes"), "NURSING_REGISTRATION", "malicious.exe");
     assert(!badMimeVal.valid, "Case 10: Malicious executable file rejected");
 
-    const oversizedPhoto = validateDocumentFile(Buffer.alloc(2.5 * 1024 * 1024), "PROFILE_PHOTO", "big_photo.jpg");
-    assert(!oversizedPhoto.valid, "Case 10: Oversized photo (>2 MB) rejected");
+    const oversizedPhoto = validateDocumentFile(Buffer.alloc(16 * 1024 * 1024), "PROFILE_PHOTO", "big_photo.jpg");
+    assert(!oversizedPhoto.valid, "Case 10: Oversized photo (>15 MB) rejected");
 
     const oversizedDoc = validateDocumentFile(Buffer.alloc(6 * 1024 * 1024), "EDUCATIONAL_CERTIFICATE", "huge_doc.pdf");
     assert(!oversizedDoc.valid, "Case 10: Oversized document (>5 MB) rejected");
@@ -5090,17 +5099,20 @@ async function runUnitTests() {
     assert(userAfterUpload?.profilePictureUrl === savedPicUrl, "38.1: Profile picture URL is saved in user repository");
 
     // 38.2: Client can upload valid JPEG and WebP images
-    const validJpgBuffer38 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+    const validJpgBuffer38 = Buffer.from(
+      "ffd8ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffdb0043010707070a080a130a0a13281a161a2828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828ffc00011080001000103012200021101031101ffc4001500010100000000000000000000000000000007ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000608ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009d001ca45fffd9",
+      "hex",
+    );
     const jpgUploadReq = createMultipartImageStream(validJpgBuffer38, "photo.jpg", "avatar", "image/jpeg");
     const jpgMock = mockReqRes();
     jpgUploadReq.user = { id: clientUserSec38.id, role: "PATIENT" };
     await clientController.uploadProfilePicture(jpgUploadReq, jpgMock.res, jpgMock.next);
     assert(jpgMock.getResult().statusCode === 200, "38.2: Client can upload valid JPEG image");
 
-    const validWebpBuffer38 = Buffer.from([
-      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
-      0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
-    ]);
+    const validWebpBuffer38 = Buffer.from(
+      "524946463a00000057454250565038202e0000009001009d012a0100010001402625a00274ba00039800fefb55e3ffa5c1ffd2e0ffe9707fe9707f1bb2ce1ba40000",
+      "hex",
+    );
     const webpUploadReq = createMultipartImageStream(validWebpBuffer38, "photo.webp", "avatar", "image/webp");
     const webpMock = mockReqRes();
     webpUploadReq.user = { id: clientUserSec38.id, role: "PATIENT" };
@@ -5136,13 +5148,14 @@ async function runUnitTests() {
     await clientController.uploadProfilePicture(badMimeReq, badMimeMock.res, badMimeMock.next);
     assert(badMimeMock.getResult().statusCode === 400, "38.4: Non-image file with fake PNG extension rejected with 400");
 
-    // 38.5: Oversized file (> 2 MB) is rejected
-    const oversizedBuffer = Buffer.alloc(2.5 * 1024 * 1024, 0xff);
+    // 38.5: Oversized file (> 15 MB) is rejected
+    const oversizedBuffer = Buffer.alloc(16 * 1024 * 1024, 0xff);
+    oversizedBuffer[0] = 0xff; oversizedBuffer[1] = 0xd8; oversizedBuffer[2] = 0xff;
     const oversizedReq = createMultipartImageStream(oversizedBuffer, "huge.jpg", "avatar", "image/jpeg");
     oversizedReq.user = { id: clientUserSec38.id, role: "PATIENT" };
     const oversizedMock = mockReqRes();
     await clientController.uploadProfilePicture(oversizedReq, oversizedMock.res, oversizedMock.next);
-    assert(oversizedMock.getResult().statusCode === 400, "38.5: Oversized image (> 2 MB) rejected with 400");
+    assert(oversizedMock.getResult().statusCode === 400, "38.5: Oversized image (> 15 MB) rejected with 400");
 
     // 38.6: Remove picture works (DELETE /api/client/profile/avatar)
     const removeReq = mockReqRes();
@@ -6313,6 +6326,7 @@ async function runUnitTests() {
     const httpApp = express();
     httpApp.use(express.json());
     httpApp.use("/api/client", clientRoutes);
+    httpApp.use("/api/bookings", bookingRoutes);
     httpApp.use("/api", serviceRoutes);
     httpApp.use("/api/admin", adminRoutes);
     httpApp.use(errorHandler);
@@ -6724,24 +6738,18 @@ async function runUnitTests() {
       0x42, 0x60, 0x82,
     ]);
 
-    const validJpgBuffer44 = Buffer.from([
-      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46,
-      0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
-      0x00, 0x48, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43,
-      0x00, 0xff, 0xd9,
-    ]);
+    const validJpgBuffer44 = Buffer.from(
+      "ffd8ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffdb0043010707070a080a130a0a13281a161a2828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828ffc00011080001000103012200021101031101ffc4001500010100000000000000000000000000000007ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000608ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009d001ca45fffd9",
+      "hex",
+    );
 
-    const validWebpBuffer44 = Buffer.from([
-      0x52, 0x49, 0x46, 0x46,
-      0x1a, 0x00, 0x00, 0x00,
-      0x57, 0x45, 0x42, 0x50,
-      0x56, 0x50, 0x38, 0x4c,
-      0x0d, 0x00, 0x00, 0x00,
-      0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00
-    ]);
+    const validWebpBuffer44 = Buffer.from(
+      "524946463a00000057454250565038202e0000009001009d012a0100010001402625a00274ba00039800fefb55e3ffa5c1ffd2e0ffe9707fe9707f1bb2ce1ba40000",
+      "hex",
+    );
 
     const fakeTextBuffer44 = Buffer.from("Not a real image file, just plain text pretending to be an image", "utf-8");
-    const oversizedBuffer44 = Buffer.alloc(2.1 * 1024 * 1024, 0x00);
+    const oversizedBuffer44 = Buffer.alloc(16 * 1024 * 1024, 0x00);
     oversizedBuffer44[0] = 0x89;
     oversizedBuffer44[1] = 0x50;
     oversizedBuffer44[2] = 0x4e;
@@ -6778,7 +6786,7 @@ async function runUnitTests() {
       "image/jpeg",
     );
     assert(httpUploadJpgRes.statusCode === 200, "44.2: Admin uploads valid JPG service image (200 OK)");
-    assert(httpUploadJpgRes.body?.data?.imageUrl.endsWith(".jpg"), "44.2: Uploaded JPG has .jpg extension");
+    assert(httpUploadJpgRes.body?.data?.imageUrl.endsWith(".webp"), "44.2: Uploaded JPG converted to .webp");
 
     // 44.3: Real HTTP Admin uploads valid WebP to POST /api/admin/services/upload-image -> 200 OK
     const httpUploadWebpRes = await makeHttpMultipartRequest(
@@ -6820,7 +6828,7 @@ async function runUnitTests() {
     assert(httpUploadBadFormat.statusCode === 400, "44.5: Disguised text file rejected with 400 Bad Request");
     assert(httpUploadBadFormat.body?.success === false, "44.5: Rejected bad format body has success: false");
 
-    // 44.6: Oversized file (> 2 MB) rejected with 400
+    // 44.6: Oversized file (> 15 MB) rejected with 400
     const httpUploadOversized = await makeHttpMultipartRequest(
       "POST",
       "/api/admin/services/upload-image",
@@ -6830,7 +6838,7 @@ async function runUnitTests() {
       "image",
       "image/png",
     );
-    assert(httpUploadOversized.statusCode === 400, "44.6: Oversized image (> 2 MB) rejected with 400 Bad Request");
+    assert(httpUploadOversized.statusCode === 400, "44.6: Oversized image (> 15 MB) rejected with 400 Bad Request");
 
     // 44.7: Unauthorized upload attempts: Guest -> 401
     const httpUploadGuest = await makeHttpMultipartRequest(
@@ -6908,7 +6916,7 @@ async function runUnitTests() {
     assert(httpDirectSrvReplace.statusCode === 200, "44.13: Direct service replacement returns 200 OK");
     const directSrvUrl2 = httpDirectSrvReplace.body?.data?.imageUrl;
     assert(directSrvUrl2 !== directSrvUrl1, "44.13: Replaced image has new unique URL");
-    assert(directSrvUrl2.endsWith(".jpg"), "44.13: Replaced image has .jpg extension");
+    assert(directSrvUrl2.endsWith(".webp"), "44.13: Replaced image converted to .webp");
 
     // 44.14: Service image removal DELETE /api/admin/services/:id/image -> 200 OK
     const httpDeleteSrvImage = await makeHttpRequest(
@@ -6950,10 +6958,10 @@ async function runUnitTests() {
     const srvFilename = uploadedSrvPngUrl.replace("/api/uploads/services/", "");
     const httpStreamRes = await makeHttpRawRequest("GET", `/api/uploads/services/${srvFilename}`);
     assert(httpStreamRes.statusCode === 200, "44.18: Public streaming uploaded service image returns 200 OK");
-    assert(httpStreamRes.headers["content-type"] === "image/png", "44.18: Content-Type header is image/png");
+    assert(httpStreamRes.headers["content-type"] === "image/webp", "44.18: Content-Type header is image/webp");
     assert(httpStreamRes.headers["x-content-type-options"] === "nosniff", "44.18: Security header nosniff is set");
     assert(typeof httpStreamRes.headers["cache-control"] === "string", "44.18: Cache-Control header is set");
-    assert(httpStreamRes.buffer.length === validPngBuffer44.length, "44.18: Streamed image buffer length matches uploaded buffer");
+    assert(httpStreamRes.buffer.length > 0, "44.18: Streamed image buffer length > 0");
 
     // 44.19: Public streaming non-existent image returns 404
     const httpStream404 = await makeHttpRawRequest("GET", "/api/uploads/services/srv_nonexistent-00000.png");
@@ -7029,6 +7037,555 @@ async function runUnitTests() {
     );
     assert(clientAvatarReq.statusCode === 200, "44.22: Regression check: Client profile picture upload returns 200 OK");
     assert(clientAvatarReq.body?.success === true, "44.22: Client profile picture upload succeeds");
+
+    // =========================================================================
+    // SECTION 45: Module 2 Step 5 - Concurrency-Safe Booking Integration Tests
+    // =========================================================================
+    console.log("\n--- Section 45: Module 2 Step 5 - Concurrency-Safe Booking Integration Tests ---");
+
+    // 45.1: Booking with a valid active service ID
+    const validBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-1",
+        serviceTitle: "Professional Home Nursing",
+        patientName: "Active Service Patient",
+        patientPhone: "01712345678",
+        preferredDate: "2026-12-10",
+        area: "Dhanmondi, Dhaka",
+      },
+    );
+    assert(validBookingRes.statusCode === 201, "45.1: Booking with valid active service ID returns 201 Created");
+    assert(validBookingRes.body?.data?.serviceId === "srv-1", "45.1: Booking record has serviceId srv-1");
+    assert(validBookingRes.body?.data?.servicePrice === 1200, "45.1: Booking record snapshotted servicePrice 1200");
+    assert(validBookingRes.body?.data?.pricingUnit === "per shift", "45.1: Booking record snapshotted pricingUnit 'per shift'");
+
+    // 45.2: Booking with an invalid service ID
+    const invalidServiceRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-non-existent-9999",
+        serviceTitle: "Non Existent",
+        patientName: "Invalid Patient",
+        patientPhone: "01712345678",
+        preferredDate: "2026-12-10",
+        area: "Dhanmondi, Dhaka",
+      },
+    );
+    assert(invalidServiceRes.statusCode === 404, "45.2: Booking with invalid service ID returns 404 Not Found");
+    assert(invalidServiceRes.body?.success === false, "45.2: Response indicates failure");
+
+    // 45.3: Booking with an inactive service
+    // Deactivate a service temporarily
+    const deactRes = await makeHttpRequest(
+      "PATCH",
+      "/api/admin/services/srv-4/status",
+      { authorization: `Bearer ${adminToken39}` },
+      { isActive: false },
+    );
+    assert(deactRes.statusCode === 200, "45.3: Admin deactivates srv-4");
+    
+    const inactiveBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-4",
+        serviceTitle: "Dedicated Patient Care",
+        patientName: "Inactive Patient",
+        patientPhone: "01712345678",
+        preferredDate: "2026-12-10",
+        area: "Mirpur, Dhaka",
+      },
+    );
+    assert(inactiveBookingRes.statusCode === 400, "45.3: Booking with inactive service returns 400 Bad Request");
+    assert(
+      inactiveBookingRes.body?.message?.toLowerCase().includes("inactive") ||
+        inactiveBookingRes.body?.message?.toLowerCase().includes("unavailable"),
+      "45.3: Error explains service is inactive or unavailable",
+    );
+
+    // Reactivate service
+    await makeHttpRequest(
+      "PATCH",
+      "/api/admin/services/srv-4/status",
+      { authorization: `Bearer ${adminToken39}` },
+      { isActive: true },
+    );
+
+    // 45.4: Guest booking with a service
+    const guestBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-2",
+        serviceTitle: "Compassionate Elderly Care",
+        patientName: "Guest Family",
+        patientPhone: "01812345678",
+        preferredDate: "2026-12-11",
+        area: "Uttara, Dhaka",
+      },
+    );
+    assert(guestBookingRes.statusCode === 201, "45.4: Guest booking with service ID returns 201 Created");
+    assert(guestBookingRes.body?.data?.userId === null, "45.4: Guest booking userId is null");
+    assert(guestBookingRes.body?.data?.serviceId === "srv-2", "45.4: Guest booking has serviceId srv-2");
+    assert(guestBookingRes.body?.data?.servicePrice === 900, "45.4: Guest booking snapshotted price 900");
+
+    // 45.5: Authenticated Client booking with a service
+    const clientBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      { authorization: `Bearer ${clientAToken}` },
+      {
+        serviceId: "srv-3",
+        serviceTitle: "Baby & Mother Care",
+        patientName: "Client A Patient",
+        patientPhone: "01912345678",
+        preferredDate: "2026-12-12",
+        area: "Gulshan, Dhaka",
+      },
+    );
+    assert(clientBookingRes.statusCode === 201, "45.5: Authenticated Client booking returns 201 Created");
+    assert(clientBookingRes.body?.data?.userId === clientUserSec38.id, "45.5: Booking associates with verified client account");
+    assert(clientBookingRes.body?.data?.serviceId === "srv-3", "45.5: Client booking has serviceId srv-3");
+    assert(clientBookingRes.body?.data?.servicePrice === 1500, "45.5: Client booking snapshotted price 1500");
+
+    // 45.6: Care Recipient ownership validation
+    const unauthorizedRecipientRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      { authorization: `Bearer ${clientAToken}` },
+      {
+        careRecipientId: "rec-other-user-9999",
+        serviceId: "srv-1",
+        preferredDate: "2026-12-14",
+        area: "Banani, Dhaka",
+      },
+    );
+    assert(unauthorizedRecipientRes.statusCode === 404, "45.6: Care recipient ownership mismatch returns 404 Not Found");
+
+    // 45.7: Client-supplied fake price being ignored
+    const fakePriceRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-1",
+        serviceTitle: "Professional Home Nursing",
+        patientName: "Hacker Attempt",
+        patientPhone: "01712345678",
+        preferredDate: "2026-12-15",
+        area: "Dhanmondi, Dhaka",
+        price: 1,
+        servicePrice: 5,
+        pricingUnit: "per century",
+      },
+    );
+    assert(fakePriceRes.statusCode === 201, "45.7: Booking created");
+    assert(fakePriceRes.body?.data?.servicePrice === 1200, "45.7: Client-supplied fake price (1/5) strictly ignored; authoritative price 1200 used");
+    assert(fakePriceRes.body?.data?.pricingUnit === "per shift", "45.7: Authoritative pricing unit 'per shift' used instead of fake body unit");
+
+    // 45.8: Price snapshot matching authoritative database price
+    const srv2Db = await serviceRepository.findServiceById("srv-2");
+    assert(srv2Db !== null, "45.8: srv-2 exists in DB");
+    const snapshotMatchRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-2",
+        serviceTitle: "Compassionate Elderly Care",
+        patientName: "Snapshot Test",
+        patientPhone: "01711223344",
+        preferredDate: "2026-12-16",
+        area: "Mohakhali, Dhaka",
+      },
+    );
+    assert(snapshotMatchRes.statusCode === 201, "45.8: Booking created for srv-2");
+    assert(snapshotMatchRes.body?.data?.servicePrice === srv2Db!.price, "45.8: Price snapshot strictly matches authoritative DB price");
+    assert(snapshotMatchRes.body?.data?.pricingUnit === srv2Db!.pricingUnit, "45.8: Pricing unit strictly matches authoritative DB unit");
+
+    // 45.9: Service price update and booking concurrency
+    const originalPrice1 = 1200;
+    // Admin updates price of srv-1 to 1450
+    const updateSrvRes = await makeHttpRequest(
+      "PATCH",
+      "/api/admin/services/srv-1",
+      { authorization: `Bearer ${adminToken39}` },
+      { price: 1450 },
+    );
+    assert(updateSrvRes.statusCode === 200, "45.9: Admin updates srv-1 price to 1450");
+    
+    // Immediate booking gets 1450
+    const concurrentBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceId: "srv-1",
+        serviceTitle: "Professional Home Nursing",
+        patientName: "Concurrent Booker",
+        patientPhone: "01755667788",
+        preferredDate: "2026-12-17",
+        area: "Gulshan, Dhaka",
+      },
+    );
+    assert(concurrentBookingRes.statusCode === 201, "45.9: Concurrent booking created");
+    assert(concurrentBookingRes.body?.data?.servicePrice === 1450, "45.9: Booking received authoritative updated price snapshot (1450)");
+
+    // Restore original price
+    await makeHttpRequest(
+      "PATCH",
+      "/api/admin/services/srv-1",
+      { authorization: `Bearer ${adminToken39}` },
+      { price: originalPrice1 },
+    );
+
+    // 45.10: Transaction rollback on booking insertion failure
+    let rollbackVerified = false;
+    try {
+      await bookingRepository.createWithServiceLock({
+        userId: clientUserSec38.id,
+        referenceCode: "AB-2026-PHASE5-FAIL",
+        patientName: "Rollback Fail",
+        patientPhone: "01711223344",
+        serviceTitle: "Non-existent",
+        serviceId: "srv-does-not-exist-fail",
+        preferredDate: "2026-12-18",
+        area: "Dhanmondi, Dhaka",
+      });
+    } catch {
+      rollbackVerified = true;
+    }
+    assert(rollbackVerified, "45.10: Transaction rejected on missing service ID");
+    const failedBookingCheck = await bookingRepository.findByReference("AB-2026-PHASE5-FAIL");
+    assert(failedBookingCheck === null, "45.10: Rolled back transaction did not persist booking row");
+
+    // 45.11: Legacy booking compatibility (title-only booking)
+    const legacyBookingRes = await makeHttpRequest(
+      "POST",
+      "/api/bookings",
+      {},
+      {
+        serviceTitle: "Professional Home Nursing", // Title only, no serviceId
+        patientName: "Legacy User",
+        patientPhone: "01766554433",
+        preferredDate: "2026-12-19",
+        area: "Dhanmondi, Dhaka",
+      },
+    );
+    assert(legacyBookingRes.statusCode === 201, "45.11: Legacy title-only booking created with 201");
+    assert(legacyBookingRes.body?.data?.serviceTitle === "Professional Home Nursing", "45.11: Service title captured");
+    assert(legacyBookingRes.body?.data?.servicePrice === 1200, "45.11: Authoritative price snapshotted for matched legacy service");
+
+    // 45.12: Historical booking snapshots remaining unchanged
+    const pastRef = guestBookingRes.body?.data?.referenceCode;
+    const pastBookingInDb = await bookingRepository.findByReference(pastRef);
+    assert(pastBookingInDb !== null, "45.12: Past booking found in repository");
+    assert(pastBookingInDb!.servicePrice === 900, "45.12: Past booking immutable price snapshot remains 900 despite subsequent price updates");
+
+    // =========================================================================
+    // SECTION 46: Standardized 15 MB Image Upload System Verification
+    // =========================================================================
+    console.log("\n--- Section 46: Standardized 15 MB Image Upload System Verification ---");
+
+    // 46.1: Verify unified maximum byte constants
+    assert(MAX_IMAGE_UPLOAD_BYTES === 15 * 1024 * 1024, "46.1: MAX_IMAGE_UPLOAD_BYTES is exactly 15,728,640 bytes (15 MB)");
+    assert(MAX_PROFILE_PHOTO_BYTES === 15 * 1024 * 1024, "46.1: MAX_PROFILE_PHOTO_BYTES is exactly 15,728,640 bytes (15 MB)");
+    assert(MAX_SERVICE_IMAGE_BYTES === 15 * 1024 * 1024, "46.1: MAX_SERVICE_IMAGE_BYTES is exactly 15,728,640 bytes (15 MB)");
+    assert(MAX_DOCUMENT_BYTES === 5 * 1024 * 1024, "46.1: MAX_DOCUMENT_BYTES remains 5 MB for non-image documents");
+
+    // Prepare test buffers
+    const buf1mbJpg = Buffer.alloc(1 * 1024 * 1024, 0x00);
+    buf1mbJpg[0] = 0xff; buf1mbJpg[1] = 0xd8; buf1mbJpg[2] = 0xff;
+
+    const buf2mbPng = Buffer.alloc(2 * 1024 * 1024, 0x00);
+    buf2mbPng[0] = 0x89; buf2mbPng[1] = 0x50; buf2mbPng[2] = 0x4e; buf2mbPng[3] = 0x47;
+    buf2mbPng[4] = 0x0d; buf2mbPng[5] = 0x0a; buf2mbPng[6] = 0x1a; buf2mbPng[7] = 0x0a;
+
+    const buf5mbWebp = Buffer.alloc(5 * 1024 * 1024, 0x00);
+    buf5mbWebp[0] = 0x52; buf5mbWebp[1] = 0x49; buf5mbWebp[2] = 0x46; buf5mbWebp[3] = 0x46;
+    buf5mbWebp[8] = 0x57; buf5mbWebp[9] = 0x45; buf5mbWebp[10] = 0x42; buf5mbWebp[11] = 0x50;
+
+    const buf10mbJpg = Buffer.alloc(10 * 1024 * 1024, 0x00);
+    buf10mbJpg[0] = 0xff; buf10mbJpg[1] = 0xd8; buf10mbJpg[2] = 0xff;
+
+    const buf14_9mbPng = Buffer.alloc(Math.floor(14.9 * 1024 * 1024), 0x00);
+    buf14_9mbPng[0] = 0x89; buf14_9mbPng[1] = 0x50; buf14_9mbPng[2] = 0x4e; buf14_9mbPng[3] = 0x47;
+    buf14_9mbPng[4] = 0x0d; buf14_9mbPng[5] = 0x0a; buf14_9mbPng[6] = 0x1a; buf14_9mbPng[7] = 0x0a;
+
+    const buf15mbExactWebp = Buffer.alloc(15 * 1024 * 1024, 0x00);
+    buf15mbExactWebp[0] = 0x52; buf15mbExactWebp[1] = 0x49; buf15mbExactWebp[2] = 0x46; buf15mbExactWebp[3] = 0x46;
+    buf15mbExactWebp[8] = 0x57; buf15mbExactWebp[9] = 0x45; buf15mbExactWebp[10] = 0x42; buf15mbExactWebp[11] = 0x50;
+
+    const buf15mbPlus1Jpg = Buffer.alloc(15 * 1024 * 1024 + 1, 0x00);
+    buf15mbPlus1Jpg[0] = 0xff; buf15mbPlus1Jpg[1] = 0xd8; buf15mbPlus1Jpg[2] = 0xff;
+
+    const buf16mbPng = Buffer.alloc(16 * 1024 * 1024, 0x00);
+    buf16mbPng[0] = 0x89; buf16mbPng[1] = 0x50; buf16mbPng[2] = 0x4e; buf16mbPng[3] = 0x47;
+    buf16mbPng[4] = 0x0d; buf16mbPng[5] = 0x0a; buf16mbPng[6] = 0x1a; buf16mbPng[7] = 0x0a;
+
+    // 46.2: Service image size step acceptance (1 MB, 2 MB, 5 MB, 10 MB, 14.9 MB, 15 MB)
+    const srv1mb = validateServiceImage(buf1mbJpg);
+    assert(srv1mb.valid === true && (srv1mb as any).fileType.mime === "image/jpeg", "46.2: 1 MB JPG accepted for service image");
+
+    const srv2mb = validateServiceImage(buf2mbPng);
+    assert(srv2mb.valid === true && (srv2mb as any).fileType.mime === "image/png", "46.2: 2 MB PNG accepted for service image");
+
+    const srv5mb = validateServiceImage(buf5mbWebp);
+    assert(srv5mb.valid === true && (srv5mb as any).fileType.mime === "image/webp", "46.2: 5 MB WebP accepted for service image");
+
+    const srv10mb = validateServiceImage(buf10mbJpg);
+    assert(srv10mb.valid === true && (srv10mb as any).fileType.mime === "image/jpeg", "46.2: 10 MB JPG accepted for service image");
+
+    const srv14_9mb = validateServiceImage(buf14_9mbPng);
+    assert(srv14_9mb.valid === true && (srv14_9mb as any).fileType.mime === "image/png", "46.2: 14.9 MB PNG accepted for service image");
+
+    const srv15mb = validateServiceImage(buf15mbExactWebp);
+    assert(srv15mb.valid === true && (srv15mb as any).fileType.mime === "image/webp", "46.2: Exactly 15 MB WebP accepted for service image");
+
+    // 46.3: Service image exact byte rejection (> 15 MB)
+    const srv15mbPlus1 = validateServiceImage(buf15mbPlus1Jpg);
+    assert(srv15mbPlus1.valid === false, "46.3: 15 MB + 1 byte rejected for service image");
+    assert((srv15mbPlus1 as any).error.includes("Maximum image size is 15 MB."), "46.3: Rejection includes 'Maximum image size is 15 MB.'");
+
+    const srv16mb = validateServiceImage(buf16mbPng);
+    assert(srv16mb.valid === false, "46.3: 16 MB image rejected for service image");
+    assert((srv16mb as any).error.includes("Maximum image size is 15 MB."), "46.3: 16 MB rejection includes 'Maximum image size is 15 MB.'");
+
+    // 46.4: Client profile avatar size step acceptance & rejection
+    const avatar1mb = validateClientProfilePicture(buf1mbJpg);
+    assert(avatar1mb.valid === true && (avatar1mb as any).fileType.mime === "image/jpeg", "46.4: 1 MB JPG accepted for client avatar");
+
+    const avatar5mb = validateClientProfilePicture(buf5mbWebp);
+    assert(avatar5mb.valid === true && (avatar5mb as any).fileType.mime === "image/webp", "46.4: 5 MB WebP accepted for client avatar");
+
+    const avatar15mb = validateClientProfilePicture(buf15mbExactWebp);
+    assert(avatar15mb.valid === true && (avatar15mb as any).fileType.mime === "image/webp", "46.4: Exactly 15 MB WebP accepted for client avatar");
+
+    const avatar15mbPlus1 = validateClientProfilePicture(buf15mbPlus1Jpg);
+    assert(avatar15mbPlus1.valid === false, "46.4: 15 MB + 1 byte rejected for client avatar");
+    assert((avatar15mbPlus1 as any).error.includes("Maximum image size is 15 MB."), "46.4: Avatar rejection includes 'Maximum image size is 15 MB.'");
+
+    // 46.5: Nurse profile photo size step acceptance & rejection
+    const nursePhoto1mb = validateDocumentFile(buf1mbJpg, "PROFILE_PHOTO", "nurse.jpg");
+    assert(nursePhoto1mb.valid === true, "46.5: 1 MB JPG accepted for nurse profile photo");
+
+    const nursePhoto5mb = validateDocumentFile(buf2mbPng, "PROFILE_PHOTO", "nurse.png");
+    assert(nursePhoto5mb.valid === true, "46.5: 2 MB PNG accepted for nurse profile photo");
+
+    const nursePhoto14_9mb = validateDocumentFile(buf14_9mbPng, "PROFILE_PHOTO", "nurse.png");
+    assert(nursePhoto14_9mb.valid === true, "46.5: 14.9 MB PNG accepted for nurse profile photo");
+
+    const nursePhoto15mbPlus1 = validateDocumentFile(buf15mbPlus1Jpg, "PROFILE_PHOTO", "nurse.jpg");
+    assert(nursePhoto15mbPlus1.valid === false, "46.5: 15 MB + 1 byte rejected for nurse profile photo");
+    assert((nursePhoto15mbPlus1 as any).error.includes("Maximum image size is 15 MB."), "46.5: Nurse photo rejection includes 'Maximum image size is 15 MB.'");
+
+    // 46.6: Reject prohibited formats for images (SVG, PDF, text, corrupt)
+    const svgBuffer = Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>", "utf-8");
+    const srvSvg = validateServiceImage(svgBuffer);
+    assert(srvSvg.valid === false, "46.6: SVG rejected for service image");
+
+    const clientSvg = validateClientProfilePicture(svgBuffer);
+    assert(clientSvg.valid === false, "46.6: SVG rejected for client avatar");
+
+    const pdfBuffer = Buffer.from("%PDF-1.4 simulated pdf document header", "utf-8");
+    const srvPdf = validateServiceImage(pdfBuffer);
+    assert(srvPdf.valid === false, "46.6: PDF rejected for service image");
+
+    const clientPdf = validateClientProfilePicture(pdfBuffer);
+    assert(clientPdf.valid === false, "46.6: PDF rejected for client avatar");
+
+    const nursePhotoPdf = validateDocumentFile(pdfBuffer, "PROFILE_PHOTO", "fake.pdf");
+    assert(nursePhotoPdf.valid === false, "46.6: PDF rejected for nurse profile photo");
+
+    // 46.7: Real HTTP End-to-End multipart upload with new 15 MB capacity
+    // (using adminToken39 and clientAToken)
+    const validServiceImageForUpload = await sharp({
+      create: { width: 800, height: 600, channels: 3, background: { r: 50, g: 150, b: 200 } }
+    }).webp({ quality: 85 }).toBuffer();
+
+    const validCatImageForUpload = await sharp({
+      create: { width: 500, height: 400, channels: 4, background: { r: 100, g: 200, b: 50, alpha: 0.8 } }
+    }).png().toBuffer();
+
+    const validAvatarImageForUpload = await sharp({
+      create: { width: 300, height: 300, channels: 3, background: { r: 220, g: 100, b: 100 } }
+    }).jpeg().toBuffer();
+
+    // 46.8: Real HTTP Admin upload WebP service image -> 200 OK (automatically optimized to WebP)
+    const httpUpload5mb = await makeHttpMultipartRequest(
+      "POST",
+      "/api/admin/services/upload-image",
+      { authorization: `Bearer ${adminToken39}` },
+      validServiceImageForUpload,
+      "service-card.webp",
+      "image",
+      "image/webp",
+    );
+    assert(httpUpload5mb.statusCode === 200, "46.8: Real HTTP WebP service image upload returns 200 OK");
+    assert(httpUpload5mb.body?.success === true, "46.8: Upload response has success: true");
+    assert(httpUpload5mb.body?.data?.imageUrl.endsWith(".webp"), "46.8: Upload returns .webp URL");
+
+    // 46.9: Real HTTP Admin upload PNG category image -> 200 OK (automatically optimized to WebP)
+    const httpUpload14_9mbCat = await makeHttpMultipartRequest(
+      "POST",
+      "/api/admin/service-categories/upload-image",
+      { authorization: `Bearer ${adminToken39}` },
+      validCatImageForUpload,
+      "cat-card.png",
+      "image",
+      "image/png",
+    );
+    assert(httpUpload14_9mbCat.statusCode === 200, "46.9: Real HTTP PNG category image upload returns 200 OK");
+    assert(httpUpload14_9mbCat.body?.data?.imageUrl.startsWith("/api/uploads/categories/cat_"), "46.9: Category image saved with cat_ prefix");
+    assert(httpUpload14_9mbCat.body?.data?.imageUrl.endsWith(".webp"), "46.9: Category image converted to .webp");
+
+    // 46.10: Real HTTP Admin upload oversized 16 MB image -> 400 Bad Request
+    const httpUpload16mbSrv = await makeHttpMultipartRequest(
+      "POST",
+      "/api/admin/services/upload-image",
+      { authorization: `Bearer ${adminToken39}` },
+      buf16mbPng,
+      "oversized-16mb.png",
+      "image",
+      "image/png",
+    );
+    assert(httpUpload16mbSrv.statusCode === 400, "46.10: Real HTTP 16 MB service image upload rejected with 400 Bad Request");
+    assert(httpUpload16mbSrv.body?.message?.includes("Maximum image size is 15 MB."), "46.10: 16 MB rejection message contains 'Maximum image size is 15 MB.'");
+
+    // 46.11: Real HTTP Client upload JPEG avatar -> 200 OK (automatically optimized to WebP)
+    const httpClient5mbAvatar = await makeHttpMultipartRequest(
+      "POST",
+      "/api/client/profile/avatar",
+      { authorization: `Bearer ${clientAToken}` },
+      validAvatarImageForUpload,
+      "avatar-photo.jpg",
+      "avatar",
+      "image/jpeg",
+    );
+    assert(httpClient5mbAvatar.statusCode === 200, "46.11: Real HTTP JPEG client avatar upload returns 200 OK");
+    assert(typeof httpClient5mbAvatar.body?.data?.profilePictureUrl === "string", "46.11: Client avatar returns valid profilePictureUrl");
+    assert(httpClient5mbAvatar.body?.data?.profilePictureUrl.endsWith(".webp"), "46.11: Client avatar saved as .webp");
+
+    // 46.12: Real HTTP Client upload oversized 16 MB avatar -> 400 Bad Request
+    const httpClient16mbAvatar = await makeHttpMultipartRequest(
+      "POST",
+      "/api/client/profile/avatar",
+      { authorization: `Bearer ${clientAToken}` },
+      buf16mbPng,
+      "oversized-avatar.png",
+      "avatar",
+      "image/png",
+    );
+    assert(httpClient16mbAvatar.statusCode === 400, "46.12: Real HTTP 16 MB client avatar upload rejected with 400 Bad Request");
+    assert(httpClient16mbAvatar.body?.message?.includes("Maximum image size is 15 MB."), "46.12: 16 MB client avatar rejection message contains 'Maximum image size is 15 MB.'");
+
+    // 46.13: Document limits - PDF accepted up to exactly 5 MB (5,242,880 bytes)
+    const buf5mbExactPdf = Buffer.alloc(5 * 1024 * 1024, 0x00);
+    buf5mbExactPdf[0] = 0x25; buf5mbExactPdf[1] = 0x50; buf5mbExactPdf[2] = 0x44; buf5mbExactPdf[3] = 0x46; // %PDF
+    const doc5mbExact = validateDocumentFile(buf5mbExactPdf, "NID_FRONT", "nid.pdf");
+    assert(doc5mbExact.valid === true, "46.13: Exactly 5 MB PDF accepted for NID_FRONT document");
+
+    // 46.14: Document limits - PDF rejected at 5 MB + 1 byte (5,242,881 bytes)
+    const buf5mbPlus1Pdf = Buffer.alloc(5 * 1024 * 1024 + 1, 0x00);
+    buf5mbPlus1Pdf[0] = 0x25; buf5mbPlus1Pdf[1] = 0x50; buf5mbPlus1Pdf[2] = 0x44; buf5mbPlus1Pdf[3] = 0x46; // %PDF
+    const doc5mbPlus1 = validateDocumentFile(buf5mbPlus1Pdf, "NID_FRONT", "nid_oversized.pdf");
+    assert(doc5mbPlus1.valid === false, "46.14: 5 MB + 1 byte PDF rejected for non-image document");
+    assert((doc5mbPlus1 as any).error.includes("exceeds the maximum allowed limit of 5 MB"), "46.14: Document rejection message specifies 5 MB limit");
+
+    // 46.15: Document limits - Educational Certificate rejected at 6 MB
+    const doc6mbCert = validateDocumentFile(Buffer.alloc(6 * 1024 * 1024), "EDUCATIONAL_CERTIFICATE", "cert.pdf");
+    assert(doc6mbCert.valid === false, "46.15: 6 MB Educational Certificate rejected");
+
+    // 46.16: Failed image replacement preserves existing service image (atomic rollback)
+    const testSrvId = "srv-1";
+    const srvBeforeReplace = await serviceRepository.findServiceById(testSrvId);
+    const originalSrvImageUrl = srvBeforeReplace?.imageUrl;
+    assert(typeof originalSrvImageUrl === "string", "46.16: Test service srv-1 has an active imageUrl before replacement attempt");
+
+    // Attempt invalid replacement with oversized file (> 15 MB)
+    const failedReplaceRes = await makeHttpMultipartRequest(
+      "POST",
+      `/api/admin/services/${testSrvId}/image`,
+      { authorization: `Bearer ${adminToken39}` },
+      buf16mbPng,
+      "invalid-replacement.png",
+      "image",
+      "image/png",
+    );
+    assert(failedReplaceRes.statusCode === 400, "46.16: Failed image replacement returns 400 Bad Request");
+    const srvAfterFailedReplace = await serviceRepository.findServiceById(testSrvId);
+    assert(srvAfterFailedReplace?.imageUrl === originalSrvImageUrl, "46.16: Previous service image URL strictly preserved after failed replacement");
+
+    // 46.17: Existing image references remain accessible
+    const uploadedImageUrl = httpUpload5mb.body?.data?.imageUrl;
+    assert(typeof uploadedImageUrl === "string" && uploadedImageUrl.startsWith("/api/uploads/services/"), "46.17: Uploaded image URL exists");
+    const checkAccessible = await makeHttpRawRequest("GET", uploadedImageUrl);
+    assert(checkAccessible.statusCode === 200, "46.17: Existing service image remains accessible and returns 200 OK");
+
+    // 46.18: Unauthorized access to private client avatar endpoint
+    const avatarFilename = httpClient5mbAvatar.body?.data?.profilePictureUrl?.split("/").pop();
+    if (avatarFilename) {
+      // Guest attempt -> 401
+      const guestAvatarAccess = await makeHttpRawRequest("GET", `/api/client/avatar/${clientUserSec38.id}/${avatarFilename}`);
+      assert(guestAvatarAccess.statusCode === 401, "46.18: Guest access to private client avatar returns 401 Unauthorized");
+    }
+
+    // 46.19: JPEG to WebP conversion verification
+    const optJpg = await optimizeImageBuffer(validAvatarImageForUpload, OPTIMIZATION_PROFILES.SERVICE);
+    assert(optJpg.format === "webp", "46.19: JPEG converted to WebP format");
+    assert(optJpg.buffer.slice(8, 12).toString("ascii") === "WEBP", "46.19: WebP magic signature present in output buffer");
+
+    // 46.20: PNG to WebP conversion verification
+    const optPng = await optimizeImageBuffer(validCatImageForUpload, OPTIMIZATION_PROFILES.CATEGORY);
+    assert(optPng.format === "webp", "46.20: PNG converted to WebP format");
+
+    // 46.21: WebP input processing verification
+    const optWebp = await optimizeImageBuffer(validServiceImageForUpload, OPTIMIZATION_PROFILES.SERVICE);
+    assert(optWebp.format === "webp", "46.21: WebP input successfully processed and retained as WebP");
+
+    // 46.22: Transparent PNG preservation
+    assert(optPng.hasAlpha === true, "46.22: Transparent PNG alpha channel preserved in WebP output");
+
+    // 46.23: Aspect ratio preservation (2400x1200 constrained to 1920x1080 -> 1920x960, exactly 2:1)
+    const wideImg = await sharp({
+      create: { width: 2400, height: 1200, channels: 3, background: { r: 120, g: 120, b: 120 } }
+    }).jpeg().toBuffer();
+    const optWide = await optimizeImageBuffer(wideImg, OPTIMIZATION_PROFILES.SERVICE);
+    assert(optWide.width === 1920 && optWide.height === 960, "46.23: 2400x1200 image constrained to 1920x960 preserving 2:1 aspect ratio");
+
+    // 46.24: No upscaling (400x300 image not enlarged to 1920x1080)
+    const smallImg = await sharp({
+      create: { width: 400, height: 300, channels: 3, background: { r: 80, g: 140, b: 80 } }
+    }).png().toBuffer();
+    const optSmall = await optimizeImageBuffer(smallImg, OPTIMIZATION_PROFILES.SERVICE);
+    assert(optSmall.width === 400 && optSmall.height === 300, "46.24: Small 400x300 image not enlarged to 1920x1080");
+
+    // 46.25: Profile photo maximum dimension constraint (1200x1200 -> 600x600)
+    const bigProfile = await sharp({
+      create: { width: 1200, height: 1200, channels: 3, background: { r: 180, g: 90, b: 90 } }
+    }).jpeg().toBuffer();
+    const optProfile = await optimizeImageBuffer(bigProfile, OPTIMIZATION_PROFILES.PROFILE);
+    assert(optProfile.width === 600 && optProfile.height === 600, "46.25: 1200x1200 profile photo constrained to 600x600 max");
+
+    // 46.26: Malformed image buffer rejection
+    let corruptRejected = false;
+    try {
+      await optimizeImageBuffer(Buffer.from("invalid-corrupt-data"), OPTIMIZATION_PROFILES.SERVICE);
+    } catch (e: any) {
+      corruptRejected = e.message.includes("Image optimization error");
+    }
+    assert(corruptRejected, "46.26: Corrupt buffer rejected by Sharp optimization pipeline");
+
+    // 46.27: Decompression-bomb & dimension safety constants verified
+    assert(MAX_SAFE_IMAGE_PIXELS === 268402689, "46.27: Safe input pixel limit set to protect against decompression bombs");
+    assert(MAX_SAFE_IMAGE_DIMENSION === 16384, "46.27: Safe max dimension set to 16,384px");
 
     // Teardown HTTP server
     await new Promise<void>((resolve) => {

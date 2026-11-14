@@ -5,6 +5,7 @@ import {
   uploadAdminCategoryImage,
   deleteAdminCategoryImage,
 } from "../../services/adminServiceApi";
+import { MAX_IMAGE_FILE_BYTES } from "../../constants/upload.constants";
 
 export interface ImageUploadFieldProps {
   label: string;
@@ -67,13 +68,12 @@ export const ImageUploadField: React.FC<ImageUploadFieldProps> = ({
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    // Validate size (2 MB ceiling)
-    const MAX_BYTES = 2 * 1024 * 1024;
-    if (file.size > MAX_BYTES) {
+    // Validate size (15 MB ceiling)
+    if (file.size > MAX_IMAGE_FILE_BYTES) {
       setErrorMessage(
         t(
-          `File size (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds 2 MB limit. Please select a smaller image.`,
-          `ছবির আকার (${(file.size / (1024 * 1024)).toFixed(2)} MB) সর্বোচ্চ ২ এমবি সীমা অতিক্রম করেছে। অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।`,
+          `File size (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds 15 MB limit. Maximum image size is 15 MB.`,
+          `ছবির আকার (${(file.size / (1024 * 1024)).toFixed(2)} MB) ১৫ মেগাবাইট সীমা অতিক্রম করেছে। ছবির সর্বোচ্চ সাইজ ১৫ মেগাবাইট।`,
         ),
       );
       return;
@@ -221,7 +221,7 @@ export const ImageUploadField: React.FC<ImageUploadFieldProps> = ({
           {label}
         </label>
         <span style={{ fontSize: "11px", color: "#64748b" }}>
-          {t("JPG, PNG, WebP (Max 2 MB)", "জেপিজি, পিএনজি, ওয়েবপি (সর্বোচ্চ ২ এমবি)")}
+          {t("JPG, PNG, WebP (Max 15 MB)", "জেপিজি, পিএনজি, ওয়েবপি (সর্বোচ্চ ১৫ এমবি)")}
         </span>
       </div>
 

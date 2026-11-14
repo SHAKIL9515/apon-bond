@@ -2,13 +2,113 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import type { Request } from "express";
+import sharp from "sharp";
 import { env } from "../config/env.js";
 
 export type AllowedMimeType = "image/jpeg" | "image/png" | "image/webp" | "application/pdf";
 export type AllowedExtension = "jpg" | "jpeg" | "png" | "webp" | "pdf";
 
-export const MAX_PROFILE_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB (15,728,640 bytes)
+export const MAX_PROFILE_PHOTO_BYTES = MAX_IMAGE_UPLOAD_BYTES; // 15 MB
+export const MAX_SERVICE_IMAGE_BYTES = MAX_IMAGE_UPLOAD_BYTES; // 15 MB
 export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_MULTIPART_IMAGE_PAYLOAD_BYTES = 18 * 1024 * 1024; // 18 MB payload ceiling for multipart parsing
+
+export const MAX_SAFE_IMAGE_DIMENSION = 16384; // 16K max dimension protection
+export const MAX_SAFE_IMAGE_PIXELS = 268402689; // Decompression bomb defense (~268 megapixels)
+
+export interface ImageOptimizationProfile {
+  maxWidth: number;
+  maxHeight: number;
+  quality: number;
+  alphaQuality?: number;
+}
+
+export const OPTIMIZATION_PROFILES = {
+  SERVICE: {
+    maxWidth: 1920,
+    maxHeight: 1080,
+    quality: 84,
+    alphaQuality: 85,
+  },
+  CATEGORY: {
+    maxWidth: 1200,
+    maxHeight: 800,
+    quality: 82,
+    alphaQuality: 85,
+  },
+  PROFILE: {
+    maxWidth: 600,
+    maxHeight: 600,
+    quality: 82,
+    alphaQuality: 85,
+  },
+} as const;
+
+export interface OptimizedImageResult {
+  buffer: Buffer;
+  width: number;
+  height: number;
+  format: "webp";
+  sizeBytes: number;
+  hasAlpha: boolean;
+}
+
+/**
+ * Optimizes an uploaded image buffer:
+ * - Detects and corrects EXIF orientation (.rotate())
+ * - Constrains dimensions to profile max without enlargement (never upscales)
+ * - Preserves aspect ratio (fit: "inside")
+ * - Preserves transparency for PNG/WebP (WebP with alphaQuality: 85)
+ * - Converts to optimized WebP
+ * - Defends against decompression bombs and excessively large pixel dimensions
+ */
+export async function optimizeImageBuffer(
+  buffer: Buffer,
+  profile: ImageOptimizationProfile,
+): Promise<OptimizedImageResult> {
+  try {
+    const instance = sharp(buffer, {
+      failOn: "error",
+      limitInputPixels: MAX_SAFE_IMAGE_PIXELS,
+    });
+
+    const meta = await instance.metadata();
+    if (!meta.width || !meta.height || !meta.format) {
+      throw new Error("Unable to parse image dimensions. Image file may be corrupt.");
+    }
+
+    if (meta.width > MAX_SAFE_IMAGE_DIMENSION || meta.height > MAX_SAFE_IMAGE_DIMENSION) {
+      throw new Error(`Image dimensions (${meta.width}x${meta.height}) exceed safe limit of ${MAX_SAFE_IMAGE_DIMENSION}px.`);
+    }
+
+    const { data, info } = await instance
+      .rotate() // Automatically correct EXIF orientation
+      .resize({
+        width: profile.maxWidth,
+        height: profile.maxHeight,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({
+        quality: profile.quality,
+        alphaQuality: profile.alphaQuality ?? 85,
+        effort: 4,
+      })
+      .toBuffer({ resolveWithObject: true });
+
+    return {
+      buffer: data,
+      width: info.width,
+      height: info.height,
+      format: "webp",
+      sizeBytes: data.length,
+      hasAlpha: !info.channels || info.channels === 4,
+    };
+  } catch (error: any) {
+    throw new Error(`Image optimization error: ${error.message}`);
+  }
+}
 
 export interface DetectedFileType {
   mime: AllowedMimeType;
@@ -117,10 +217,11 @@ export function validateDocumentFile(
   }
 
   if (buffer.length > maxBytes) {
-    const limitMB = isProfilePhoto ? "2 MB" : "5 MB";
+    const limitMB = isProfilePhoto ? "15 MB" : "5 MB";
+    const extraMsg = isProfilePhoto ? " Maximum image size is 15 MB." : "";
     return {
       valid: false,
-      error: `File size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the maximum allowed limit of ${limitMB}.`,
+      error: `File size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the maximum allowed limit of ${limitMB}.${extraMsg}`,
     };
   }
 
@@ -158,6 +259,19 @@ export async function saveDocumentToPrivateStorage(
     throw new Error(validation.error);
   }
 
+  const isProfilePhoto = category === "PROFILE_PHOTO";
+  let finalBuffer = buffer;
+  let ext: AllowedExtension = validation.fileType.ext;
+  let mime: AllowedMimeType = validation.fileType.mime;
+
+  // Automatically optimize image if PROFILE_PHOTO. Non-image documents (PDFs, etc.) are never processed through Sharp.
+  if (isProfilePhoto) {
+    const optimized = await optimizeImageBuffer(buffer, OPTIMIZATION_PROFILES.PROFILE);
+    finalBuffer = optimized.buffer;
+    ext = "webp";
+    mime = "image/webp";
+  }
+
   // Sanitize nurseProfileId: alphanumeric, underscores, hyphens only
   const safeProfileId = nurseProfileId.replace(/[^a-zA-Z0-9_-]/g, "");
   if (!safeProfileId || safeProfileId !== nurseProfileId) {
@@ -176,7 +290,7 @@ export async function saveDocumentToPrivateStorage(
   await fs.promises.mkdir(targetDir, { recursive: true });
 
   const docUuid = crypto.randomUUID();
-  const filename = `doc_${docUuid}.${validation.fileType.ext}`;
+  const filename = `doc_${docUuid}.${ext}`;
   const targetPath = path.resolve(targetDir, filename);
 
   // Second path traversal guard on filename
@@ -185,7 +299,19 @@ export async function saveDocumentToPrivateStorage(
     throw new Error("Access denied: Invalid file path traversal.");
   }
 
-  await fs.promises.writeFile(targetPath, buffer);
+  // Atomic file write via temporary file
+  const tmpPath = path.resolve(targetDir, `.tmp_doc_${docUuid}_${Date.now()}.tmp`);
+  try {
+    await fs.promises.writeFile(tmpPath, finalBuffer);
+    const stat = await fs.promises.stat(tmpPath);
+    if (stat.size === 0) {
+      throw new Error("Saved document file is empty.");
+    }
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (writeErr: any) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw new Error(`Failed to save document: ${writeErr.message}`);
+  }
 
   // Storage key relative to storage root
   const storageKey = `nurse-documents/${safeProfileId}/${filename}`;
@@ -195,8 +321,8 @@ export async function saveDocumentToPrivateStorage(
     storagePath: targetPath,
     filename,
     originalName: sanitizeOriginalName(originalName),
-    mimeType: validation.fileType.mime,
-    fileSizeBytes: buffer.length,
+    mimeType: mime,
+    fileSizeBytes: finalBuffer.length,
   };
 }
 
@@ -245,7 +371,7 @@ export function sanitizeOriginalName(name: string): string {
  */
 export async function parseMultipartRequest(
   req: Request,
-  maxTotalBytes = 10 * 1024 * 1024, // 10 MB total payload ceiling
+  maxTotalBytes = MAX_MULTIPART_IMAGE_PAYLOAD_BYTES, // 18 MB total payload ceiling
 ): Promise<ParsedMultipartBody> {
   return new Promise((resolve, reject) => {
     const contentType = req.headers["content-type"] || "";
@@ -392,7 +518,7 @@ export function detectAvatarMagicBytes(buffer: Buffer): DetectedFileType | null 
 /**
  * Validates a client profile picture:
  * - Allowed types: JPEG, PNG, WebP only.
- * - Maximum size: 2 MB.
+ * - Maximum size: 15 MB.
  */
 export function validateClientProfilePicture(
   buffer: Buffer,
@@ -404,7 +530,7 @@ export function validateClientProfilePicture(
   if (buffer.length > MAX_PROFILE_PHOTO_BYTES) {
     return {
       valid: false,
-      error: `File size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the maximum allowed limit of 2 MB.`,
+      error: `File size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the maximum allowed limit of 15 MB. Maximum image size is 15 MB.`,
     };
   }
 
@@ -447,6 +573,9 @@ export async function saveClientProfilePicture(
     throw new Error("Invalid client identifier.");
   }
 
+  // Optimize with Sharp (PROFILE profile: max 600x600, quality 82, auto EXIF rotate, preserve aspect ratio)
+  const optimized = await optimizeImageBuffer(buffer, OPTIMIZATION_PROFILES.PROFILE);
+
   const storageBase = path.resolve(env.STORAGE_ROOT, "client-avatars");
   const targetDir = path.resolve(storageBase, safeUserId);
 
@@ -458,18 +587,8 @@ export async function saveClientProfilePicture(
 
   await fs.promises.mkdir(targetDir, { recursive: true });
 
-  // Clean up any existing avatars for this client
-  try {
-    const existingFiles = await fs.promises.readdir(targetDir);
-    for (const f of existingFiles) {
-      if (f.startsWith("avatar_")) {
-        await fs.promises.unlink(path.resolve(targetDir, f)).catch(() => {});
-      }
-    }
-  } catch {}
-
   const avatarUuid = crypto.randomUUID();
-  const filename = `avatar_${avatarUuid}.${validation.fileType.ext}`;
+  const filename = `avatar_${avatarUuid}.webp`;
   const targetPath = path.resolve(targetDir, filename);
 
   // Path traversal guard on file
@@ -478,7 +597,29 @@ export async function saveClientProfilePicture(
     throw new Error("Access denied: Invalid file path traversal.");
   }
 
-  await fs.promises.writeFile(targetPath, buffer);
+  // Atomic file write via temporary file
+  const tmpPath = path.resolve(targetDir, `.tmp_avatar_${avatarUuid}_${Date.now()}.tmp`);
+  try {
+    await fs.promises.writeFile(tmpPath, optimized.buffer);
+    const stat = await fs.promises.stat(tmpPath);
+    if (stat.size === 0) {
+      throw new Error("Optimized avatar file is empty.");
+    }
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (writeErr: any) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw new Error(`Failed to save avatar: ${writeErr.message}`);
+  }
+
+  // Safe replacement: Clean up older avatars for this client only AFTER successful save
+  try {
+    const existingFiles = await fs.promises.readdir(targetDir);
+    for (const f of existingFiles) {
+      if (f.startsWith("avatar_") && f !== filename) {
+        await fs.promises.unlink(path.resolve(targetDir, f)).catch(() => {});
+      }
+    }
+  } catch {}
 
   const storageKey = `client-avatars/${safeUserId}/${filename}`;
   const publicUrl = `/api/client/avatar/${safeUserId}/${filename}`;
@@ -488,8 +629,8 @@ export async function saveClientProfilePicture(
     storagePath: targetPath,
     publicUrl,
     filename,
-    mimeType: validation.fileType.mime,
-    fileSizeBytes: buffer.length,
+    mimeType: "image/webp",
+    fileSizeBytes: optimized.sizeBytes,
   };
 }
 
@@ -559,8 +700,6 @@ export function resolveClientAvatarPath(userId: string, filename: string): { fil
 // Service & Category Image Storage Management
 // ============================================================================
 
-export const MAX_SERVICE_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB
-
 export interface SavedServiceImage {
   storageKey: string;
   storagePath: string;
@@ -573,7 +712,7 @@ export interface SavedServiceImage {
 /**
  * Validates a service or category image file:
  * - Allowed types: JPG, JPEG, PNG, WebP only.
- * - Maximum size: 2 MB.
+ * - Maximum size: 15 MB.
  * - Validates magic bytes.
  */
 export function validateServiceImage(
@@ -586,7 +725,7 @@ export function validateServiceImage(
   if (buffer.length > MAX_SERVICE_IMAGE_BYTES) {
     return {
       valid: false,
-      error: `File size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the maximum allowed limit of 2 MB.`,
+      error: `File size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the maximum allowed limit of 15 MB. Maximum image size is 15 MB.`,
     };
   }
 
@@ -619,12 +758,20 @@ export async function saveServiceImage(
     throw new Error("Invalid image destination type.");
   }
 
+  const profile =
+    categoryOrService === "services"
+      ? OPTIMIZATION_PROFILES.SERVICE
+      : OPTIMIZATION_PROFILES.CATEGORY;
+
+  // Process & optimize using Sharp (Services: 1920x1080 Q84; Categories: 1200x800 Q82; alpha Q85)
+  const optimized = await optimizeImageBuffer(buffer, profile);
+
   const storageBase = path.resolve(env.STORAGE_ROOT, categoryOrService);
   await fs.promises.mkdir(storageBase, { recursive: true });
 
   const prefix = categoryOrService === "services" ? "srv" : "cat";
   const uuid = crypto.randomUUID();
-  const filename = `${prefix}_${uuid}.${validation.fileType.ext}`;
+  const filename = `${prefix}_${uuid}.webp`;
   const targetPath = path.resolve(storageBase, filename);
 
   // Path traversal guard
@@ -633,7 +780,19 @@ export async function saveServiceImage(
     throw new Error("Access denied: Invalid file path traversal.");
   }
 
-  await fs.promises.writeFile(targetPath, buffer);
+  // Atomic file write via temporary file
+  const tmpPath = path.resolve(storageBase, `.tmp_${prefix}_${uuid}_${Date.now()}.tmp`);
+  try {
+    await fs.promises.writeFile(tmpPath, optimized.buffer);
+    const stat = await fs.promises.stat(tmpPath);
+    if (stat.size === 0) {
+      throw new Error("Optimized image file is empty.");
+    }
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (writeErr: any) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw new Error(`Failed to save image: ${writeErr.message}`);
+  }
 
   const storageKey = `${categoryOrService}/${filename}`;
   const publicUrl = `/api/uploads/${categoryOrService}/${filename}`;
@@ -643,8 +802,8 @@ export async function saveServiceImage(
     storagePath: targetPath,
     publicUrl,
     filename,
-    mimeType: validation.fileType.mime,
-    fileSizeBytes: buffer.length,
+    mimeType: "image/webp",
+    fileSizeBytes: optimized.sizeBytes,
   };
 }
 

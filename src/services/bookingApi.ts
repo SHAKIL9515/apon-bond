@@ -5,6 +5,7 @@ export interface CreateBookingInput {
   careRecipientId?: string | null;
   patientName?: string;
   patientPhone?: string;
+  serviceId?: string | null;
   serviceTitle: string;
   preferredDate: string;
   area: string;
@@ -18,6 +19,9 @@ export interface Booking {
   patientName: string;
   patientPhone: string;
   serviceTitle: string;
+  serviceId?: string | null;
+  servicePrice?: number | null;
+  pricingUnit?: string | null;
   preferredDate: string;
   area: string;
   status: "PENDING" | "CONFIRMED" | "CANCELLED" | "COMPLETED";

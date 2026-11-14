@@ -219,7 +219,7 @@ export async function deactivateCareRecipient(id: string): Promise<{ success: bo
 
 /**
  * Upload Client Profile Picture via POST /api/client/profile/avatar
- * Enforces JPEG, PNG, WebP format and 2 MB size limit.
+ * Enforces JPEG, PNG, WebP format and 15 MB size limit.
  */
 export async function uploadClientProfilePicture(file: File): Promise<ClientProfile> {
   const token = typeof localStorage !== "undefined" ? localStorage.getItem("apon-bond-token") : null;

@@ -5,7 +5,13 @@ import nursePhoto from "./assets/images/nursing.jpg";
 import patientPhoto from "./assets/images/patient-care.jpg";
 import elderlyPhoto from "./assets/images/elderly-care.jpg";
 import babyPhoto from "./assets/images/mother-baby.jpg";
-import { fetchCategories, fetchServices, type Category, type Service } from "./services/serviceApi";
+import {
+  fetchCategories,
+  fetchServices,
+  fetchServiceById,
+  type Category,
+  type Service,
+} from "./services/serviceApi";
 import {
   cancelPatientBooking,
   getMyBookings,
@@ -180,124 +186,35 @@ const imageMap: Record<string, string> = {
 };
 
 function resolveImage(path: string): string {
+  if (!path) return images.hero;
   return imageMap[path] || path;
 }
-const initialCategories: Category[] = [
-  { id: "cat-1", name: "Home Nursing", bn: "হোম নার্সিং", image: images.nurse, icon: "plus" },
-  { id: "cat-2", name: "Patient Care", bn: "রোগীর যত্ন", image: images.patient, icon: "heart" },
-  { id: "cat-3", name: "Elderly Care", bn: "প্রবীণদের যত্ন", image: images.elderly, icon: "shield" },
-  { id: "cat-4", name: "Baby & Mother Care", bn: "মা ও শিশুর যত্ন", image: images.baby, icon: "heart" },
-  {
-    id: "cat-5",
-    name: "Post-operative Care",
-    bn: "অপারেশন পরবর্তী যত্ন",
-    image: images.hero,
-    icon: "plus",
-  },
-];
-const initialServices: Service[] = [
-  {
-    id: "srv-1",
-    title: "Professional Home Nursing",
-    bn: "পেশাদার হোম নার্সিং",
-    category: "Home Nursing",
-    image: images.nurse,
-    description:
-      "Expert nursing, medication support, and everyday medical care in the comfort of home.",
-    bnDescription: "নিজের বাড়িতেই পেশাদার নার্সিং, ওষুধ ব্যবস্থাপনা ও প্রতিদিনের চিকিৎসাসেবা।",
-    price: "1,200",
-    duration: "12-hour shift",
-    bnDuration: "১২ ঘণ্টার শিফট",
-    tag: "Most popular",
-    includes: [
-      "Qualified nursing support",
-      "Vital signs monitoring",
-      "Medication assistance",
-      "Daily care updates",
-    ],
-  },
-  {
-    id: "srv-2",
-    title: "Compassionate Elderly Care",
-    bn: "প্রবীণদের জন্য আন্তরিক যত্ন",
-    category: "Elderly Care",
-    image: images.hero,
-    description:
-      "Thoughtful companionship and personal assistance to help your loved ones live well.",
-    bnDescription: "আপনার প্রিয়জনের সুন্দর জীবনযাপনে আন্তরিক সঙ্গ ও ব্যক্তিগত সহায়তা।",
-    price: "900",
-    duration: "12-hour shift",
-    bnDuration: "১২ ঘণ্টার শিফট",
-    tag: "Family favourite",
-    includes: [
-      "Personal hygiene assistance",
-      "Mobility and meal support",
-      "Friendly companionship",
-      "Family care updates",
-    ],
-  },
-  {
-    id: "srv-3",
-    title: "Baby & Mother Care",
-    bn: "মা ও শিশুর যত্ন",
-    category: "Baby & Mother Care",
-    image: images.baby,
-    description:
-      "A gentle, helping hand for new mothers and their little ones, every step of the way.",
-    bnDescription: "নতুন মা ও শিশুর প্রতিটি ধাপে মমতাময় যত্ন ও প্রয়োজনীয় সহায়তা।",
-    price: "1,500",
-    duration: "12-hour shift",
-    bnDuration: "১২ ঘণ্টার শিফট",
-    tag: "",
-    includes: [
-      "Newborn care assistance",
-      "Mother’s daily wellbeing",
-      "Feeding support",
-      "Hygiene and comfort care",
-    ],
-  },
-  {
-    id: "srv-4",
-    title: "Dedicated Patient Care",
-    bn: "নিবেদিত রোগীসেবা",
-    category: "Patient Care",
-    image: images.patient,
-    description: "Attentive daily support for recovery, comfort, and peace of mind at home.",
-    bnDescription: "বাড়িতে সুস্থতা, আরাম ও মানসিক প্রশান্তির জন্য প্রতিদিনের যত্ন।",
-    price: "1,000",
-    duration: "12-hour shift",
-    bnDuration: "১২ ঘণ্টার শিফট",
-    tag: "",
-    includes: [
-      "Daily living assistance",
-      "Meal and mobility support",
-      "Recovery companionship",
-      "Family updates",
-    ],
-  },
-  {
-    id: "srv-5",
-    title: "Post-operative Recovery Care",
-    bn: "অপারেশন পরবর্তী সেবা",
-    category: "Post-operative Care",
-    image: images.elderly,
-    description: "Supportive care after a hospital stay, tailored to your doctor’s recovery plan.",
-    bnDescription: "হাসপাতাল থেকে ফেরার পর চিকিৎসকের পরামর্শ অনুযায়ী সুস্থতার সহায়তা।",
-    price: "1,400",
-    duration: "12-hour shift",
-    bnDuration: "১২ ঘণ্টার শিফট",
-    tag: "",
-    includes: [
-      "Recovery plan assistance",
-      "Personal care support",
-      "Mobility assistance",
-      "Wellbeing monitoring",
-    ],
-  },
-];
+
+function formatPrice(amount: number, isBn?: boolean): string {
+  if (typeof amount !== "number" || isNaN(amount)) return "0";
+  const formatted = amount.toLocaleString("en-US");
+  if (!isBn) return formatted;
+  const bnDigits = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+  return formatted.replace(/\d/g, (d) => bnDigits[Number(d)]);
+}
+
+function formatPricingUnit(service: Service, isBn?: boolean): string {
+  const primary = isBn ? service.bnPricingUnit : service.pricingUnit;
+  const alternate = isBn ? service.pricingUnit : service.bnPricingUnit;
+  const unit = (primary && primary.trim()) || (alternate && alternate.trim()) || "";
+  if (!unit) return "";
+  const cleaned = unit.replace(/^\/+/, "").trim();
+  return cleaned ? `/ ${cleaned}` : "";
+}
 type ModalState =
   | { type: "booking"; service?: Service }
-  | { type: "details"; service: Service }
+  | {
+      type: "details";
+      serviceId: string;
+      service?: Service | null;
+      loading?: boolean;
+      error?: string | null;
+    }
   | { type: "account"; mode: "signin" | "signup"; nurse?: boolean }
   | { type: "info"; title: string; content: string }
   | { type: "dashboard" }
@@ -356,8 +273,12 @@ export default function App() {
   const [showAll, setShowAll] = useState(false);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [submitted, setSubmitted] = useState(false);
-  const [categories, setCategories] = useState<Category[]>(initialCategories);
-  const [services, setServices] = useState<Service[]>(initialServices);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
+  const [servicesLoading, setServicesLoading] = useState(true);
+  const [servicesError, setServicesError] = useState<string | null>(null);
 
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
@@ -608,23 +529,49 @@ export default function App() {
   const bn = lang === "bn";
   const t = (en: string, bangla: string) => (bn ? bangla : en);
 
-  useEffect(() => {
-    let mounted = true;
+  function loadCategories() {
+    setCategoriesLoading(true);
+    setCategoriesError(null);
     fetchCategories()
       .then((cats) => {
-        if (mounted && cats.length > 0) setCategories(cats);
+        setCategories(cats);
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        setCategoriesError(
+          err.message ||
+            (lang === "bn"
+              ? "সেবার বিভাগ লোড করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।"
+              : "Failed to load care categories. Please try again."),
+        );
+      })
+      .finally(() => {
+        setCategoriesLoading(false);
+      });
+  }
 
+  function loadServices() {
+    setServicesLoading(true);
+    setServicesError(null);
     fetchServices()
       .then((srvs) => {
-        if (mounted && srvs.length > 0) setServices(srvs);
+        setServices(srvs);
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        setServicesError(
+          err.message ||
+            (lang === "bn"
+              ? "সেবার তালিকা লোড করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।"
+              : "Failed to load care services. Please try again."),
+        );
+      })
+      .finally(() => {
+        setServicesLoading(false);
+      });
+  }
 
-    return () => {
-      mounted = false;
-    };
+  useEffect(() => {
+    loadCategories();
+    loadServices();
   }, []);
 
   // Validate existing session on application reload through /api/auth/me instead of blindly trusting localStorage
@@ -801,6 +748,58 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
+  const detailsRequestIdRef = useRef(0);
+
+  function handleFetchDetailsService(serviceId: string, initialService?: Service) {
+    const requestId = ++detailsRequestIdRef.current;
+    setModal({
+      type: "details",
+      serviceId,
+      service: initialService || null,
+      loading: true,
+      error: null,
+    });
+
+    fetchServiceById(serviceId)
+      .then((srv) => {
+        if (detailsRequestIdRef.current !== requestId) return;
+        if (!srv || srv.isActive === false) {
+          setModal({
+            type: "details",
+            serviceId,
+            service: null,
+            loading: false,
+            error:
+              lang === "bn"
+                ? "এই সেবাটি পাওয়া যায়নি বা বর্তমানে অনুপলব্ধ রয়েছে।"
+                : "This service was not found or is currently unavailable.",
+          });
+          return;
+        }
+        setModal({
+          type: "details",
+          serviceId,
+          service: srv,
+          loading: false,
+          error: null,
+        });
+      })
+      .catch((err: any) => {
+        if (detailsRequestIdRef.current !== requestId) return;
+        setModal({
+          type: "details",
+          serviceId,
+          service: null,
+          loading: false,
+          error:
+            err.message ||
+            (lang === "bn"
+              ? "সেবার বিবরণ লোড করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।"
+              : "Failed to load service details. Please try again."),
+        });
+      });
+  }
+
   function open(value: ModalState) {
     setSubmitted(false);
     setBookingError(null);
@@ -829,6 +828,11 @@ export default function App() {
         setActiveRecipients([]);
       }
     }
+    if (value.type === "details") {
+      setMenu(false);
+      handleFetchDetailsService(value.serviceId, value.service || undefined);
+      return;
+    }
     setModal(value);
     setMenu(false);
     if (value.type === "dashboard") {
@@ -843,7 +847,17 @@ export default function App() {
 
     const form = e.currentTarget;
     const formData = new FormData(form);
-    const serviceTitle = (formData.get("service") as string)?.trim() || "";
+    const selectedServiceVal = (formData.get("service") as string)?.trim() || "";
+
+    const modalBookingService = modal && modal.type === "booking" ? modal.service : undefined;
+    const selectedServiceObj =
+      services.find((s) => s.id === selectedServiceVal) ||
+      (modalBookingService && modalBookingService.id === selectedServiceVal ? modalBookingService : undefined) ||
+      services.find((s) => s.title === selectedServiceVal);
+
+    const serviceId = selectedServiceObj?.id || (selectedServiceVal ? selectedServiceVal : null);
+    const serviceTitle = selectedServiceObj?.title || selectedServiceVal;
+
     const preferredDate = (formData.get("date") as string)?.trim() || "";
     const area = bookingArea.trim() || (formData.get("area") as string)?.trim() || "";
 
@@ -861,6 +875,7 @@ export default function App() {
         careRecipientId,
         patientName: patientName || undefined,
         patientPhone: patientPhone || undefined,
+        serviceId,
         serviceTitle,
         preferredDate,
         area,
@@ -1139,15 +1154,11 @@ export default function App() {
               </button>
               <span className="utility-divider" />
               {currentUser ? (
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div className="header-user-group">
                   <button
+                    className="header-portal-btn"
                     onClick={() => openRoleDashboard(currentUser)}
                     style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      padding: "4px 10px",
-                      borderRadius: "6px",
                       background:
                         currentUser.role === "ADMIN"
                           ? "#0D9488"
@@ -1156,11 +1167,6 @@ export default function App() {
                             : currentUser.role === "NURSE"
                               ? "#16A34A"
                               : "#4F46E5",
-                      color: "#ffffff",
-                      fontSize: "11.5px",
-                      fontWeight: 700,
-                      border: "none",
-                      cursor: "pointer",
                     }}
                     title={
                       currentUser.role === "ADMIN"
@@ -1200,7 +1206,7 @@ export default function App() {
                     </span>
                   </button>
                   <button
-                    className="login-link"
+                    className="header-user-btn"
                     onClick={() => openRoleDashboard(currentUser)}
                     title={
                       currentUser.role === "ADMIN"
@@ -1213,12 +1219,10 @@ export default function App() {
                     }
                   >
                     <Icon name="user" size={14} />
-                    <span>{currentUser.fullName.split(" ")[0]}</span>
+                    <span className="header-user-name">{currentUser.fullName.split(" ")[0]}</span>
                     <span
+                      className="header-role-badge"
                       style={{
-                        fontSize: "10px",
-                        padding: "1px 6px",
-                        borderRadius: "8px",
                         background:
                           currentUser.role === "ADMIN"
                             ? "#ccfbf1"
@@ -1235,14 +1239,13 @@ export default function App() {
                               : currentUser.role === "NURSE"
                                 ? "#15803d"
                                 : "#4338ca",
-                        fontWeight: 700,
-                        textTransform: "uppercase",
                       }}
                     >
                       {currentUser.role === "PATIENT" ? "CLIENT" : currentUser.role}
                     </span>
                   </button>
                   <button
+                    className="header-signout-btn"
                     onClick={() => {
                       if (
                         confirm(
@@ -1254,14 +1257,6 @@ export default function App() {
                       ) {
                         handleLogout();
                       }
-                    }}
-                    style={{
-                      background: "transparent",
-                      border: "none",
-                      color: "var(--muted)",
-                      cursor: "pointer",
-                      fontSize: "12px",
-                      padding: "2px 4px",
                     }}
                     title={t("Sign out", "লগআউট")}
                   >
@@ -1522,51 +1517,123 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div
-              className="category-carousel"
-              ref={carousel}
-              onMouseEnter={() => {
-                paused.current = true;
-              }}
-              onMouseLeave={() => {
-                paused.current = false;
-              }}
-              onTouchStart={() => {
-                paused.current = true;
-              }}
-              onTouchEnd={() => {
-                paused.current = false;
-              }}
-              onFocusCapture={() => {
-                paused.current = true;
-              }}
-              onBlurCapture={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget)) paused.current = false;
-              }}
-              aria-label="Care categories"
-            >
-              {categories.map((category) => (
+            {categoriesLoading ? (
+              <div className="category-carousel" ref={carousel} aria-label="Loading care categories">
+                {[1, 2, 3, 4].map((i) => (
+                  <div className="category-card animate-pulse" aria-hidden="true" key={`cat-skel-${i}`}>
+                    <div className="category-image" style={{ background: "var(--tint-strong, #e2e8f0)" }} />
+                    <div className="category-copy">
+                      <div
+                        style={{
+                          height: "14px",
+                          width: "70%",
+                          background: "var(--border, #cbd5e1)",
+                          borderRadius: "4px",
+                          marginBottom: "12px",
+                        }}
+                      />
+                      <div
+                        style={{
+                          height: "10px",
+                          width: "40%",
+                          background: "var(--border, #cbd5e1)",
+                          borderRadius: "4px",
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : categoriesError ? (
+              <div
+                style={{
+                  padding: "32px 24px",
+                  background: "var(--glass, #ffffff)",
+                  border: "1px solid var(--border, #e2e8f0)",
+                  borderRadius: "12px",
+                  textAlign: "center",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: "12px",
+                  margin: "16px 0",
+                }}
+              >
+                <div style={{ color: "#ef4444", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <Icon name="info" size={20} />
+                  <span style={{ fontWeight: 600, fontSize: "14px" }}>{categoriesError}</span>
+                </div>
                 <button
-                  className="category-card"
-                  key={category.name}
-                  onClick={() => chooseCategory(category.name)}
+                  type="button"
+                  className="button button-outline"
+                  onClick={loadCategories}
+                  style={{ minHeight: "36px", padding: "6px 16px", fontSize: "13px" }}
                 >
-                  <div className="category-image">
-                    <img src={resolveImage(category.image)} alt="" loading="lazy" />
-                    <span className="category-icon">
-                      <Icon name={(category.icon as IconName) || "heart"} size={20} />
-                    </span>
-                  </div>
-                  <div className="category-copy">
-                    <h3>{bn ? category.bn : category.name}</h3>
-                    <span>
-                      {t("View Services", "সেবাগুলো দেখুন")}
-                      <Icon name="arrow" size={16} />
-                    </span>
-                  </div>
+                  {t("Retry Loading Categories", "পুনরায় চেষ্টা করুন")}
                 </button>
-              ))}
-            </div>
+              </div>
+            ) : categories.length === 0 ? (
+              <div
+                style={{
+                  padding: "32px 24px",
+                  background: "var(--glass, #ffffff)",
+                  border: "1px dashed var(--border, #cbd5e1)",
+                  borderRadius: "12px",
+                  textAlign: "center",
+                  color: "var(--text-subtle, #64748b)",
+                  fontSize: "14px",
+                  margin: "16px 0",
+                }}
+              >
+                <p>{t("No care categories are available at this time.", "এই মুহূর্তে কোনো সেবার বিভাগ উপলব্ধ নেই।")}</p>
+              </div>
+            ) : (
+              <div
+                className="category-carousel"
+                ref={carousel}
+                onMouseEnter={() => {
+                  paused.current = true;
+                }}
+                onMouseLeave={() => {
+                  paused.current = false;
+                }}
+                onTouchStart={() => {
+                  paused.current = true;
+                }}
+                onTouchEnd={() => {
+                  paused.current = false;
+                }}
+                onFocusCapture={() => {
+                  paused.current = true;
+                }}
+                onBlurCapture={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) paused.current = false;
+                }}
+                aria-label="Care categories"
+              >
+                {categories.map((category) => (
+                  <button
+                    className="category-card"
+                    key={category.id || category.name}
+                    onClick={() => chooseCategory(category.name)}
+                  >
+                    <div className="category-image">
+                      <img src={resolveImage(category.image)} alt="" loading="lazy" />
+                      <span className="category-icon">
+                        <Icon name={(category.icon as IconName) || "heart"} size={20} />
+                      </span>
+                    </div>
+                    <div className="category-copy">
+                      <h3>{bn ? category.bn || category.bnName : category.name}</h3>
+                      <span>
+                        {t("View Services", "সেবাগুলো দেখুন")}
+                        <Icon name="arrow" size={16} />
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 
@@ -1607,58 +1674,213 @@ export default function App() {
               </div>
             )}
             <div className="services-grid">
-              {filteredServices.map((service) => (
-                <article className="service-card" key={service.title}>
-                  <div className="service-image">
-                    <img src={resolveImage(service.image)} alt={service.title} loading="lazy" />
-                    {service.tag && (
-                      <span className="service-tag">
-                        <span />
-                        {service.tag === "Most popular"
-                          ? t("Most popular", "সবচেয়ে জনপ্রিয়")
-                          : t("Family favourite", "পরিবারের পছন্দ")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="service-body">
-                    <span className="service-category">
-                      {bn
-                        ? categories.find((c) => c.name === service.category)?.bn
-                        : service.category}
-                    </span>
-                    <h3>{bn ? service.bn : service.title}</h3>
-                    <p>{bn ? service.bnDescription : service.description}</p>
-                    <div className="service-price">
-                      <div>
-                        <small>{t("Starting from", "শুরু মাত্র")}</small>
-                        <strong>
-                          ৳{service.price}
-                          <span> / {t("shift", "শিফট")}</span>
-                        </strong>
+              {servicesLoading ? (
+                [1, 2, 3].map((i) => (
+                  <article className="service-card animate-pulse" aria-hidden="true" key={`srv-skel-${i}`}>
+                    <div className="service-image" style={{ background: "var(--tint-strong, #e2e8f0)" }} />
+                    <div className="service-body">
+                      <div
+                        style={{
+                          height: "12px",
+                          width: "35%",
+                          background: "var(--border, #cbd5e1)",
+                          borderRadius: "4px",
+                          marginBottom: "10px",
+                        }}
+                      />
+                      <div
+                        style={{
+                          height: "18px",
+                          width: "75%",
+                          background: "var(--border, #cbd5e1)",
+                          borderRadius: "4px",
+                          marginBottom: "10px",
+                        }}
+                      />
+                      <div
+                        style={{
+                          height: "12px",
+                          width: "90%",
+                          background: "var(--border, #cbd5e1)",
+                          borderRadius: "4px",
+                          marginBottom: "16px",
+                        }}
+                      />
+                      <div
+                        style={{
+                          height: "24px",
+                          width: "50%",
+                          background: "var(--border, #cbd5e1)",
+                          borderRadius: "4px",
+                          marginBottom: "16px",
+                        }}
+                      />
+                      <div style={{ display: "flex", gap: "10px" }}>
+                        <div
+                          style={{
+                            height: "36px",
+                            flex: 1,
+                            background: "var(--border, #cbd5e1)",
+                            borderRadius: "6px",
+                          }}
+                        />
+                        <div
+                          style={{
+                            height: "36px",
+                            flex: 1,
+                            background: "var(--border, #cbd5e1)",
+                            borderRadius: "6px",
+                          }}
+                        />
                       </div>
-                      <span className="duration">
-                        <Icon name="clock" size={15} />
-                        {bn ? service.bnDuration : service.duration}
-                      </span>
                     </div>
-                    <div className="card-actions">
-                      <button
-                        className="button button-outline"
-                        onClick={() => open({ type: "details", service })}
-                      >
-                        {t("View Details", "বিস্তারিত দেখুন")}
-                      </button>
-                      <button
-                        className="button button-primary"
-                        onClick={() => open({ type: "booking", service })}
-                      >
-                        {t("Book Now", "বুক করুন")}
-                        <Icon name="arrow" size={15} />
-                      </button>
-                    </div>
+                  </article>
+                ))
+              ) : servicesError ? (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    padding: "40px 24px",
+                    background: "var(--glass, #ffffff)",
+                    border: "1px solid var(--border, #e2e8f0)",
+                    borderRadius: "12px",
+                    textAlign: "center",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: "14px",
+                  }}
+                >
+                  <div style={{ color: "#ef4444", display: "flex", alignItems: "center", gap: "8px" }}>
+                    <Icon name="info" size={22} />
+                    <span style={{ fontWeight: 600, fontSize: "15px" }}>{servicesError}</span>
                   </div>
-                </article>
-              ))}
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={loadServices}
+                    style={{ minHeight: "38px", padding: "8px 20px", fontSize: "13px" }}
+                  >
+                    {t("Retry Loading Services", "সেবা পুনরায় লোড করুন")}
+                    <Icon name="arrow" size={16} />
+                  </button>
+                </div>
+              ) : services.length === 0 ? (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    padding: "40px 24px",
+                    background: "var(--glass, #ffffff)",
+                    border: "1px dashed var(--border, #cbd5e1)",
+                    borderRadius: "12px",
+                    textAlign: "center",
+                    color: "var(--text-subtle, #64748b)",
+                    fontSize: "15px",
+                  }}
+                >
+                  <div style={{ margin: "0 auto 12px", opacity: 0.6 }}>
+                    <Icon name="info" size={24} />
+                  </div>
+                  <p style={{ fontWeight: 600, color: "var(--text-main, #0f172a)", marginBottom: "4px" }}>
+                    {t("No Care Services Available", "কোনো সেবা উপলব্ধ নেই")}
+                  </p>
+                  <p style={{ fontSize: "13px" }}>
+                    {t(
+                      "Please check back shortly as our team updates our care offerings.",
+                      "আমাদের টিম সেবা হালনাগাদ করছে, অনুগ্রহ করে একটু পরে আবার দেখুন।",
+                    )}
+                  </p>
+                </div>
+              ) : filteredServices.length === 0 ? (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    padding: "40px 24px",
+                    background: "var(--glass, #ffffff)",
+                    border: "1px dashed var(--border, #cbd5e1)",
+                    borderRadius: "12px",
+                    textAlign: "center",
+                    color: "var(--text-subtle, #64748b)",
+                    fontSize: "15px",
+                  }}
+                >
+                  <div style={{ margin: "0 auto 12px", opacity: 0.6 }}>
+                    <Icon name="search" size={24} />
+                  </div>
+                  <p style={{ fontWeight: 600, color: "var(--text-main, #0f172a)", marginBottom: "6px" }}>
+                    {t("No services found in this category", "এই বিভাগে কোনো সেবা পাওয়া যায়নি")}
+                  </p>
+                  <p style={{ fontSize: "13px", marginBottom: "16px" }}>
+                    {t(
+                      "Try selecting another category or view all available healthcare services.",
+                      "অন্য একটি বিভাগ বেছে নিন অথবা সব সেবা দেখুন।",
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    className="button button-outline"
+                    onClick={() => setFilter("All")}
+                    style={{ minHeight: "36px", padding: "6px 16px", fontSize: "13px" }}
+                  >
+                    {t("Show All Services", "সব সেবা দেখুন")}
+                  </button>
+                </div>
+              ) : (
+                filteredServices.map((service) => (
+                  <article className="service-card" key={service.id || service.title}>
+                    <div className="service-image">
+                      <img src={resolveImage(service.image)} alt={service.title} loading="lazy" />
+                      {service.tag && (
+                        <span className="service-tag">
+                          <span />
+                          {service.tag === "Most popular"
+                            ? t("Most popular", "সবচেয়ে জনপ্রিয়")
+                            : t("Family favourite", "পরিবারের পছন্দ")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="service-body">
+                      <span className="service-category">
+                        {bn
+                          ? categories.find((c) => c.name === service.category)?.bn || service.category
+                          : service.category}
+                      </span>
+                      <h3>{bn ? service.bn || service.bnTitle : service.title}</h3>
+                      <p>{bn ? service.bnDescription : service.description}</p>
+                      <div className="service-price">
+                        <div>
+                          <small>{t("Starting from", "শুরু মাত্র")}</small>
+                          <strong>
+                            ৳{formatPrice(service.price, bn)}
+                            {formatPricingUnit(service, bn) && (
+                              <span> {formatPricingUnit(service, bn)}</span>
+                            )}
+                          </strong>
+                        </div>
+                        <span className="duration">
+                          <Icon name="clock" size={15} />
+                          {bn ? service.bnDuration : service.duration}
+                        </span>
+                      </div>
+                      <div className="card-actions">
+                        <button
+                          className="button button-outline"
+                          onClick={() => open({ type: "details", serviceId: service.id, service })}
+                        >
+                          {t("View Details", "বিস্তারিত দেখুন")}
+                        </button>
+                        <button
+                          className="button button-primary"
+                          onClick={() => open({ type: "booking", service })}
+                        >
+                          {t("Book Now", "বুক করুন")}
+                          <Icon name="arrow" size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))
+              )}
             </div>
             <p className="service-note">
               <Icon name="info" size={14} />
@@ -1864,9 +2086,11 @@ export default function App() {
                   : modal.type === "booking"
                     ? t("Let’s find your care.", "আপনার সঠিক সেবা খুঁজে নিই।")
                   : modal.type === "details"
-                    ? bn
-                      ? modal.service.bn
-                      : modal.service.title
+                    ? modal.service
+                      ? bn
+                        ? modal.service.bn || modal.service.bnTitle
+                        : modal.service.title
+                      : t("Service Details", "সেবার বিস্তারিত")
                     : modal.type === "account"
                       ? modal.mode === "signin"
                         ? t("Welcome back.", "আবার স্বাগতম।")
@@ -1876,6 +2100,7 @@ export default function App() {
                       : modal.title
           }
           onClose={() => {
+            detailsRequestIdRef.current++;
             setModal(null);
             setCancellingBooking(null);
             setCancelError(null);
@@ -3016,36 +3241,264 @@ export default function App() {
           )}
           {modal.type === "details" && (
             <>
-              <img className="detail-image" src={resolveImage(modal.service.image)} alt={modal.service.title} />
-              <p className="modal-description">
-                {bn ? modal.service.bnDescription : modal.service.description}
-              </p>
-              <h3>{t("Care includes", "সেবার অন্তর্ভুক্ত")}</h3>
-              <ul className="included-list">
-                {modal.service.includes.map((item) => (
-                  <li key={item}>
-                    <Icon name="check" size={17} />
-                    {item}
-                  </li>
-                ))}
-              </ul>
-              <div className="detail-price">
-                <strong>৳{modal.service.price}</strong>
-                <span>{bn ? modal.service.bnDuration : modal.service.duration}</span>
-              </div>
-              <p className="preview-note">
-                {t(
-                  "Indicative price. Final care plan and cost are confirmed before booking.",
-                  "নমুনা মূল্য। বুকিংয়ের আগে সেবার পরিকল্পনা ও চূড়ান্ত মূল্য নিশ্চিত করতে হবে।",
-                )}
-              </p>
-              <button
-                className="button button-primary modal-full"
-                onClick={() => open({ type: "booking", service: modal.service })}
-              >
-                {t("Book this service", "এই সেবাটি বুক করুন")}
-                <Icon name="arrow" size={17} />
-              </button>
+              {modal.loading ? (
+                <div style={{ padding: "12px 0" }} aria-label="Loading service details">
+                  <div
+                    className="animate-pulse"
+                    style={{
+                      height: "190px",
+                      borderRadius: "9px",
+                      background: "var(--tint-strong, #e2e8f0)",
+                      marginTop: "16px",
+                      marginBottom: "16px",
+                    }}
+                  />
+                  <div
+                    className="animate-pulse"
+                    style={{
+                      height: "14px",
+                      width: "35%",
+                      background: "var(--border, #cbd5e1)",
+                      borderRadius: "4px",
+                      marginBottom: "14px",
+                    }}
+                  />
+                  <div
+                    className="animate-pulse"
+                    style={{
+                      height: "12px",
+                      width: "95%",
+                      background: "var(--border, #cbd5e1)",
+                      borderRadius: "4px",
+                      marginBottom: "8px",
+                    }}
+                  />
+                  <div
+                    className="animate-pulse"
+                    style={{
+                      height: "12px",
+                      width: "80%",
+                      background: "var(--border, #cbd5e1)",
+                      borderRadius: "4px",
+                      marginBottom: "24px",
+                    }}
+                  />
+                  <div
+                    className="animate-pulse"
+                    style={{
+                      height: "28px",
+                      width: "55%",
+                      background: "var(--border, #cbd5e1)",
+                      borderRadius: "4px",
+                      marginBottom: "20px",
+                    }}
+                  />
+                  <div
+                    className="animate-pulse"
+                    style={{
+                      height: "44px",
+                      width: "100%",
+                      background: "var(--border, #cbd5e1)",
+                      borderRadius: "8px",
+                    }}
+                  />
+                </div>
+              ) : modal.error ? (
+                <div
+                  style={{
+                    padding: "32px 16px",
+                    textAlign: "center",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: "14px",
+                  }}
+                >
+                  <div style={{ color: "#ef4444", display: "flex", alignItems: "center", gap: "8px" }}>
+                    <Icon name="info" size={24} />
+                    <span style={{ fontWeight: 600, fontSize: "15px" }}>{modal.error}</span>
+                  </div>
+                  <p style={{ fontSize: "13px", color: "var(--text-subtle, #64748b)" }}>
+                    {t(
+                      "This service could not be loaded or may currently be inactive.",
+                      "সেবাটি লোড করা যায়নি অথবা সেবাটি বর্তমানে নিষ্ক্রিয় রয়েছে।",
+                    )}
+                  </p>
+                  <div style={{ display: "flex", gap: "10px", marginTop: "8px" }}>
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      onClick={() => handleFetchDetailsService(modal.serviceId)}
+                      style={{ minHeight: "36px", padding: "8px 20px", fontSize: "13px" }}
+                    >
+                      {t("Try Again", "পুনরায় চেষ্টা করুন")}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      onClick={() => setModal(null)}
+                      style={{ minHeight: "36px", padding: "8px 16px", fontSize: "13px" }}
+                    >
+                      {t("Close", "বন্ধ করুন")}
+                    </button>
+                  </div>
+                </div>
+              ) : modal.service ? (
+                <>
+                  <img
+                    className="detail-image"
+                    src={resolveImage(modal.service.image)}
+                    alt={modal.service.title}
+                  />
+
+                  {/* Category & Tag badges */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexWrap: "wrap",
+                      marginTop: "14px",
+                      marginBottom: "6px",
+                    }}
+                  >
+                    {modal.service.category && (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          padding: "3px 10px",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          background: "var(--tint-strong, rgba(14, 165, 233, 0.1))",
+                          color: "var(--accent, #0284c7)",
+                        }}
+                      >
+                        {bn
+                          ? categories.find(
+                              (c) =>
+                                c.name === modal.service?.category ||
+                                c.id === modal.service?.categoryId,
+                            )?.bn ||
+                            categories.find(
+                              (c) =>
+                                c.name === modal.service?.category ||
+                                c.id === modal.service?.categoryId,
+                            )?.bnName ||
+                            modal.service.category
+                          : categories.find(
+                              (c) =>
+                                c.name === modal.service?.category ||
+                                c.id === modal.service?.categoryId,
+                            )?.name || modal.service.category}
+                      </span>
+                    )}
+                    {modal.service.tag && (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          padding: "3px 10px",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          background: "rgba(16, 185, 129, 0.1)",
+                          color: "#059669",
+                        }}
+                      >
+                        {modal.service.tag === "Most popular"
+                          ? t("Most popular", "সবচেয়ে জনপ্রিয়")
+                          : modal.service.tag === "Family favourite"
+                            ? t("Family favourite", "পরিবারের পছন্দ")
+                            : modal.service.tag}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="modal-description" style={{ marginTop: "8px", lineHeight: "1.6" }}>
+                    {bn
+                      ? modal.service.bnDescription || modal.service.description
+                      : modal.service.description}
+                  </p>
+
+                  {modal.service.includes && modal.service.includes.length > 0 && (
+                    <>
+                      <h3 style={{ marginTop: "16px", marginBottom: "8px" }}>
+                        {t("Care includes", "সেবার অন্তর্ভুক্ত")}
+                      </h3>
+                      <ul
+                        className="included-list"
+                        style={{
+                          maxHeight: "180px",
+                          overflowY: "auto",
+                          paddingRight: "4px",
+                          marginBlock: "8px 18px",
+                        }}
+                      >
+                        {modal.service.includes.map((item) => (
+                          <li key={item}>
+                            <Icon name="check" size={17} />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+
+                  <div className="detail-price">
+                    <div>
+                      <strong>
+                        ৳{formatPrice(modal.service.price, bn)}
+                        {formatPricingUnit(modal.service, bn) && (
+                          <span
+                            style={{
+                              fontSize: "12px",
+                              fontWeight: 400,
+                              color: "var(--muted)",
+                              marginLeft: "4px",
+                            }}
+                          >
+                            {formatPricingUnit(modal.service, bn)}
+                          </span>
+                        )}
+                      </strong>
+                    </div>
+                    {(modal.service.bnDuration || modal.service.duration) && (
+                      <span
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "5px",
+                          color: "var(--muted)",
+                          fontSize: "11px",
+                        }}
+                      >
+                        <Icon name="clock" size={15} />
+                        {bn
+                          ? modal.service.bnDuration || modal.service.duration
+                          : modal.service.duration}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="preview-note">
+                    {t(
+                      "Indicative price. Final care plan and cost are confirmed before booking.",
+                      "নমুনা মূল্য। বুকিংয়ের আগে সেবার পরিকল্পনা ও চূড়ান্ত মূল্য নিশ্চিত করতে হবে।",
+                    )}
+                  </p>
+
+                  <button
+                    className="button button-primary modal-full"
+                    onClick={() => open({ type: "booking", service: modal.service! })}
+                    style={{ marginTop: "16px" }}
+                  >
+                    {t("Book this service", "এই সেবাটি বুক করুন")}
+                    <Icon name="arrow" size={17} />
+                  </button>
+                </>
+              ) : null}
             </>
           )}
           {(modal.type === "booking" || modal.type === "account") &&
@@ -3372,15 +3825,25 @@ export default function App() {
                   <>
                     <label>
                       {t("Service needed", "প্রয়োজনীয় সেবা")}
-                      <select name="service" defaultValue={modal.service?.title ?? ""} required>
+                      <select
+                        key={modal.service?.id || "booking-service-select"}
+                        name="service"
+                        defaultValue={modal.service?.id ?? ""}
+                        required
+                      >
                         <option value="" disabled>
                           {t("Choose a service", "একটি সেবা বেছে নিন")}
                         </option>
                         {services.map((s) => (
-                          <option key={s.title} value={s.title}>
-                            {bn ? s.bn : s.title}
+                          <option key={s.id} value={s.id}>
+                            {bn ? s.bn || s.bnTitle : s.title}
                           </option>
                         ))}
+                        {modal.service && !services.some((s) => s.id === modal.service!.id) && (
+                          <option key={modal.service.id} value={modal.service.id}>
+                            {bn ? modal.service.bn || modal.service.bnTitle : modal.service.title}
+                          </option>
+                        )}
                       </select>
                     </label>
                     <div className="form-row">

@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { idParamSchema } from "../middleware/validate.js";
 import { userRepository } from "../repositories/index.js";
 import { serviceService, type ServiceActor } from "../services/service.service.js";
-import { parseMultipartRequest, validateServiceImage } from "../services/storage.service.js";
+import { parseMultipartRequest, validateServiceImage, MAX_MULTIPART_IMAGE_PAYLOAD_BYTES } from "../services/storage.service.js";
 
 /**
  * Builds a verified ServiceActor strictly from authenticated session context (req.user).
@@ -310,7 +310,7 @@ export class AdminServiceController {
 
       let parsed;
       try {
-        parsed = await parseMultipartRequest(req, 2.5 * 1024 * 1024);
+        parsed = await parseMultipartRequest(req, MAX_MULTIPART_IMAGE_PAYLOAD_BYTES);
       } catch (parseErr: any) {
         res.status(400).json({
           success: false,
@@ -338,30 +338,39 @@ export class AdminServiceController {
         return;
       }
 
-      const id = req.params.id;
-      if (id) {
-        const parsedId = idParamSchema.safeParse(id);
-        if (!parsedId.success) {
-          res.status(400).json({
-            success: false,
-            message: "Invalid category ID format.",
-            errors: parsedId.error.issues.map((i) => ({ field: "id", message: i.message })),
+      try {
+        const id = req.params.id;
+        if (id) {
+          const parsedId = idParamSchema.safeParse(id);
+          if (!parsedId.success) {
+            res.status(400).json({
+              success: false,
+              message: "Invalid category ID format.",
+              errors: parsedId.error.issues.map((i) => ({ field: "id", message: i.message })),
+            });
+            return;
+          }
+          const updated = await serviceService.uploadCategoryImage(parsedId.data, file.buffer, actor);
+          res.status(200).json({
+            success: true,
+            message: "Category image uploaded successfully.",
+            data: updated,
           });
-          return;
+        } else {
+          const uploaded = await serviceService.uploadStandaloneImage(file.buffer, "categories", actor);
+          res.status(200).json({
+            success: true,
+            message: "Category image uploaded successfully.",
+            data: uploaded,
+          });
         }
-        const updated = await serviceService.uploadCategoryImage(parsedId.data, file.buffer, actor);
-        res.status(200).json({
-          success: true,
-          message: "Category image uploaded successfully.",
-          data: updated,
+      } catch (err: any) {
+        const status = typeof err.status === "number" ? err.status : 400;
+        res.status(status).json({
+          success: false,
+          message: err.message || "Failed to process category image.",
         });
-      } else {
-        const uploaded = await serviceService.uploadStandaloneImage(file.buffer, "categories", actor);
-        res.status(200).json({
-          success: true,
-          message: "Category image uploaded successfully.",
-          data: uploaded,
-        });
+        return;
       }
     } catch (error) {
       next(error);
@@ -404,7 +413,7 @@ export class AdminServiceController {
 
       let parsed;
       try {
-        parsed = await parseMultipartRequest(req, 2.5 * 1024 * 1024);
+        parsed = await parseMultipartRequest(req, MAX_MULTIPART_IMAGE_PAYLOAD_BYTES);
       } catch (parseErr: any) {
         res.status(400).json({
           success: false,
@@ -432,30 +441,39 @@ export class AdminServiceController {
         return;
       }
 
-      const id = req.params.id;
-      if (id) {
-        const parsedId = idParamSchema.safeParse(id);
-        if (!parsedId.success) {
-          res.status(400).json({
-            success: false,
-            message: "Invalid service ID format.",
-            errors: parsedId.error.issues.map((i) => ({ field: "id", message: i.message })),
+      try {
+        const id = req.params.id;
+        if (id) {
+          const parsedId = idParamSchema.safeParse(id);
+          if (!parsedId.success) {
+            res.status(400).json({
+              success: false,
+              message: "Invalid service ID format.",
+              errors: parsedId.error.issues.map((i) => ({ field: "id", message: i.message })),
+            });
+            return;
+          }
+          const updated = await serviceService.uploadServiceImage(parsedId.data, file.buffer, actor);
+          res.status(200).json({
+            success: true,
+            message: "Service image uploaded successfully.",
+            data: updated,
           });
-          return;
+        } else {
+          const uploaded = await serviceService.uploadStandaloneImage(file.buffer, "services", actor);
+          res.status(200).json({
+            success: true,
+            message: "Service image uploaded successfully.",
+            data: uploaded,
+          });
         }
-        const updated = await serviceService.uploadServiceImage(parsedId.data, file.buffer, actor);
-        res.status(200).json({
-          success: true,
-          message: "Service image uploaded successfully.",
-          data: updated,
+      } catch (err: any) {
+        const status = typeof err.status === "number" ? err.status : 400;
+        res.status(status).json({
+          success: false,
+          message: err.message || "Failed to process service image.",
         });
-      } else {
-        const uploaded = await serviceService.uploadStandaloneImage(file.buffer, "services", actor);
-        res.status(200).json({
-          success: true,
-          message: "Service image uploaded successfully.",
-          data: uploaded,
-        });
+        return;
       }
     } catch (error) {
       next(error);
